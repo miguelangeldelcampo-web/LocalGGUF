@@ -24,9 +24,13 @@ final class DeviceContext {
         Reading(LocalDate date, String facts, ResponsePolicy policy) {
             this.date = date; this.facts = facts; this.policy = policy;
         }
-        String enrich(ChatSettings settings, String question, boolean festiveGreeting) {
-            return PromptContext.compose(question, settings.userName, settings.personalContext, facts,
-                    policy.instruction(festiveGreeting));
+        String enrich(ChatSettings settings, String question, String previousQuestion, boolean festiveGreeting) {
+            return PromptContext.smart(question, previousQuestion, settings.userName, settings.personalContext, facts,
+                    policy.instruction(festiveGreeting), settings.contextMode);
+        }
+        String recovery(ChatSettings settings, String question, String previousQuestion, boolean festiveGreeting) {
+            return PromptContext.recovery(question,previousQuestion,settings.userName,facts,
+                    policy.instruction(festiveGreeting),settings.contextMode);
         }
     }
 

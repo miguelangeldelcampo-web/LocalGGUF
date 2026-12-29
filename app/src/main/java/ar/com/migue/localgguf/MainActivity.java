@@ -132,8 +132,8 @@ public final class MainActivity extends Activity {
     private String version() {
         try {
             String value = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return value == null ? "0.6.0" : value;
-        } catch (Exception ignored) { return "0.6.0"; }
+            return value == null ? "0.6.1" : value;
+        } catch (Exception ignored) { return "0.6.1"; }
     }
 
     private void applyPalette(UiPalette chosen) {
@@ -435,7 +435,10 @@ public final class MainActivity extends Activity {
         final ResponsePolicy policy = device.policy;
         final String greeting = ResponsePolicy.greeting(device.date, settings.userName,
                 prefs.getString(holidayKey(selected), ""));
-        content[content.length - 1] = device.enrich(settings, prompt, !greeting.isEmpty()).getBytes(StandardCharsets.UTF_8);
+        final String priorQuestion = ReplyQuality.prior(content,-3), priorAnswer = ReplyQuality.prior(content,-2);
+        final String recovery = device.recovery(settings,prompt,priorQuestion,!greeting.isEmpty());
+        final int mode = settings.contextMode;
+        content[content.length - 1] = device.enrich(settings, prompt, priorQuestion, !greeting.isEmpty()).getBytes(StandardCharsets.UTF_8);
         Message answer = new Message("assistant", "");
         messages.add(answer);
         renderHistory();
@@ -451,33 +454,23 @@ public final class MainActivity extends Activity {
         final int ctx=settings.context, max=policy.maxTokens(settings.maxTokens), threads=policy.threads(settings.threads);
         final float temp=settings.temperature; final String tmpl=settings.template;
         WORKER.execute(() -> {
-            Utf8Stream stream = new Utf8Stream();
-            long[] last = {0};
-            int result = -1;
-            String failure = null;
-            try {
-                result = ModelRuntime.generate(request, modelFile, roles, content, tmpl, ctx, max, threads, temp, bytes -> {
-                    stream.add(bytes);
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - last[0] >= 80) {
-                        String snapshot = ResponsePolicy.decorate(greeting, stream.snapshot(false));
-                        if (!snapshot.trim().isEmpty()) post(() -> {
-                            answer.text = snapshot;
-                            answerView.setText(snapshot);
-                            answerView.setTextColor(palette.modelText);
-                            scrollBottom();
-                            setStatus(policy.level == ResponsePolicy.NORMAL ? "Generando respuesta…" : policy.label()+" · Generando", false);
-                        });
-                        last[0] = now;
+            ChatInference.Result result = ChatInference.generate(request,modelFile,roles,content,tmpl,ctx,max,threads,temp,
+                    mode,prompt,priorQuestion,priorAnswer,recovery,(raw,retry)->{
+                String snapshot=ResponsePolicy.decorate(greeting,raw);
+                post(()->{
+                    if (retry && raw.isEmpty()) {
+                        answer.text=""; answerView.setText("Reformulando consulta…");
+                        setStatus("Respuesta repetida · Reformulando",false);
+                    } else if(!snapshot.trim().isEmpty()) {
+                        answer.text=snapshot; answerView.setText(snapshot);
+                        answerView.setTextColor(palette.modelText); scrollBottom();
+                        setStatus(retry?"Generando consulta reformulada…":
+                                policy.level==ResponsePolicy.NORMAL?"Generando respuesta…":policy.label()+" · Generando",false);
                     }
                 });
-                if (result < 0) failure = "La generación terminó con un error.";
-            } catch (Exception | LinkageError e) {
-                android.util.Log.e("LocalGGUF", "Error generando texto", e);
-                failure = message(e);
-            }
-            final String output = ResponsePolicy.decorate(greeting, stream.snapshot(true));
-            final int code = result; final String error = failure;
+            });
+            final String output=ResponsePolicy.decorate(greeting,result.raw);
+            final int code=result.code; final String error=result.failure;
             post(() -> {
                 busy = false; generating = false; activeRequest = null;
                 answer.text = output;
@@ -498,8 +491,10 @@ public final class MainActivity extends Activity {
                 } else if (empty) {
                     String msg = "El modelo no produjo texto. Iniciá un chat nuevo y verificá que sea un modelo IT/Instruct y la plantilla Automática.";
                     setStatus(msg, true); showChatNotice(prompt, msg);
-                } else if (code == 3) setStatus("Listo · Repetición evitada", false);
+                } else if (code == 4) setStatus("El modelo repitió la respuesta · Probá modo Directo", true);
+                else if (code == 3) setStatus("Listo · Repetición evitada", false);
                 else if (code == 2) setStatus("Listo · Contexto anterior ajustado", false);
+                else if (result.retried) setStatus("Listo · Consulta reformulada",false);
                 else setStatus(policy.level == ResponsePolicy.NORMAL ? "Modelo listo · CPU local" : "Listo · "+policy.label(), false);
             });
         });
@@ -671,10 +666,10 @@ public final class MainActivity extends Activity {
         box.setBackgroundColor(BG);
         Spinner colorChoice=paletteSelector(box); addSpace(box,14);
         box.addView(text("Contexto personal",16,palette.title,true));
-        box.addView(text("Estos datos se usan en todas las respuestas. Se guardan solo en tu teléfono.",13,MUTED,false));
+        box.addView(text("El contexto personal permanente se usa en las consultas. El nombre se usa cuando es relevante. Los datos se guardan solo en tu teléfono.",13,MUTED,false));
         EditText userName = profileField(box,"Tu nombre",settings.userName,"Ej. Alex",PromptContext.MAX_NAME,false);
         EditText personal = profileField(box,"Contexto permanente",settings.personalContext,
-                "Ej. Usá un lenguaje sencillo y ejemplos prácticos.",
+                "Ej. Prefiero respuestas breves en español.",
                 PromptContext.MAX_PERSONAL,true);
         addSpace(box,12);
         box.addView(text("Contexto del dispositivo",16,palette.title,true));
@@ -691,6 +686,8 @@ public final class MainActivity extends Activity {
         box.addView(button("Configurar asistente predeterminado", false, this::showAssistantSettings));
         addSpace(box, 14);
         box.addView(note);
+        Spinner contextModeChoice=selector(box,"Contexto para el modelo",ChatSettings.CONTEXT_MODES,settings.contextMode);
+        box.addView(text("Inteligente: usa los datos pertinentes y conserva la conversación. Completo: envía todos los datos. Directo: solo la pregunta, sin historial ni perfil; permite diagnosticar repeticiones.",12,MUTED,false));
         Spinner ctx=selector(box,"Contexto (tokens)",strings(ChatSettings.CONTEXTS),index(ChatSettings.CONTEXTS,settings.context));
         Spinner max=selector(box,"Máximo de tokens por respuesta",strings(ChatSettings.OUTPUTS),index(ChatSettings.OUTPUTS,settings.maxTokens));
         int[] threadChoices={1,2,3,4,5,6,7,8};
@@ -720,6 +717,7 @@ public final class MainActivity extends Activity {
                     String previous=settings.palette;
                     settings.palette=UiPalette.ALL[colorChoice.getSelectedItemPosition()].id;
                     settings.context=ChatSettings.CONTEXTS[ctx.getSelectedItemPosition()];
+                    settings.contextMode=contextModeChoice.getSelectedItemPosition();
                     settings.maxTokens=Math.min(ChatSettings.OUTPUTS[max.getSelectedItemPosition()], settings.context/2);
                     settings.threads=threadChoices[thread.getSelectedItemPosition()];
                     settings.template=ChatSettings.TEMPLATES[template.getSelectedItemPosition()];

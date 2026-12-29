@@ -4,7 +4,7 @@ Con JDK 17 instalado, desde la raíz del proyecto:
 
 ```bash
 mkdir -p test-classes
-javac -encoding UTF-8 -d test-classes app/src/main/java/ar/com/migue/localgguf/ModelValidation.java app/src/main/java/ar/com/migue/localgguf/Utf8Stream.java tests/LogicTest.java
+javac -encoding UTF-8 -d test-classes app/src/main/java/ar/com/migue/localgguf/{ModelValidation,Utf8Stream,UiPalette,RamSnapshot,PromptContext,ResponsePolicy,FloatingSession,ReplyQuality}.java tests/LogicTest.java
 java -cp test-classes ar.com.migue.localgguf.LogicTest
 ```
 
@@ -33,3 +33,8 @@ java -cp test-classes ar.com.migue.localgguf.LogicTest
 ## Verificación v0.4.0
 - Prueba LogicTest: 17 paletas sin claves duplicadas, contraste de los textos sobre fondos sólidos >= 4.5:1, valores originales Gameboy/Nardo/Ferrari, gradiente de alfa creciente 0→255 y cálculo de RAM con límites.
 - Prueba manual pendiente: cambiar cada tema desde Ajustes y guardar; verificar pantalla completa, entrada, respuesta y legibilidad del texto flotante sobre apps claras/oscuras. Ir a Ajustes y regresar; confirmar que se conserva el tema. Comparar cifras RAM con Android (son estimadas), y verificar v0.4.0 en encabezado y ajustes.
+
+## Verificación v0.6.1
+- LogicTest incluye selección de datos por tema, respuestas repetidas, modo Directo y exclusión de pares incoherentes.
+- GemmaRegression.java ejecuta el motor JNI real en escritorio con la ruta de una copia local de gemma-3-270m-it-q4_k_m.gguf. Compilá las clases Java del motor y la biblioteca JNI para escritorio, y ejecutá con java.library.path apuntando a esa biblioteca. No se incluye el GGUF en el proyecto.
+- Verificación manual: responder «hola», preguntar «¿Cuánto es 2+2?», «¿Cuál es la capital de Francia?» y «¿Cuánta batería me queda?». Confirmar respuestas diferentes en chat y asistente flotante. Probar un seguimiento, el modo Completo y Directo, y cancelar mientras se reformula.

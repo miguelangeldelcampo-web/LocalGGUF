@@ -6,12 +6,15 @@ final class ChatSettings {
     static final int[] CONTEXTS = {512, 1024, 2048, 4096};
     static final int[] OUTPUTS = {64, 128, 256, 512, 1024};
     static final String[] TEMPLATES = {"auto", "chatml", "llama3", "gemma", "phi3", "llama2", "mistral-v3"};
-    int context, maxTokens, threads;
+    static final int CONTEXT_SMART=0, CONTEXT_FULL=1, CONTEXT_DIRECT=2;
+    static final String[] CONTEXT_MODES={"Inteligente (recomendado)", "Completo (todos los datos)", "Directo (sin contexto ni historial)"};
+    int context, maxTokens, threads, contextMode;
     float temperature;
     String template, palette, userName, personalContext;
 
     ChatSettings(SharedPreferences p) {
         context = p.getInt("context", 1024);
+        contextMode = Math.max(0,Math.min(2,p.getInt("contextMode",CONTEXT_SMART)));
         maxTokens = p.getInt("maxTokens", 256);
         threads = Math.max(1, Math.min(8, p.getInt("threads", Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 1)))));
         temperature = Math.max(0, Math.min(2, p.getFloat("temperature", 0.7f)));
@@ -26,7 +29,7 @@ final class ChatSettings {
     }
 
     void save(SharedPreferences p) {
-        p.edit().putInt("context", context).putInt("maxTokens", maxTokens)
+        p.edit().putInt("context", context).putInt("contextMode",contextMode).putInt("maxTokens", maxTokens)
                 .putInt("threads", threads).putFloat("temperature", temperature)
                 .putString("template", template).putString("palette", palette)
                 .putString("userName", userName).putString("personalContext", personalContext).apply();

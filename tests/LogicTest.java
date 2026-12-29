@@ -56,9 +56,9 @@ public final class LogicTest {
         check(new RamSnapshot(0,0,false).percent()==0,"RAM desconocida");
         check(new RamSnapshot(100,-10,true).used==100,"RAM no negativa");
         String facts="Fecha y hora local: martes 29/12/2026 11:45:00 -03:00\nBatería: 64%, temperatura 31.5 °C\nRAM: 1250 MiB disponible\nColor de interfaz: Verde Gameboy (#8AAC0F)";
-        String prompt=PromptContext.compose("¿Qué hora es?", "Alex", "Prefiero ejemplos prácticos.", facts);
+        String prompt=PromptContext.compose("¿Qué hora es?", "Alex", "Prefiero respuestas breves.", facts);
         check(prompt.contains(facts) && prompt.contains("Nombre del usuario: Alex")
-                && prompt.contains("Contexto personal: Prefiero ejemplos prácticos.")
+                && prompt.contains("Contexto personal: Prefiero respuestas breves.")
                 && prompt.endsWith("Pregunta del usuario: ¿Qué hora es?"),"Contexto completo");
         String refreshed=PromptContext.compose("¿Y ahora?", "", "", "Batería: 63%");
         check(!refreshed.contains("64%") && !refreshed.contains("Nombre del usuario:") && refreshed.contains("63%"), "Contexto fresco y campos opcionales");
@@ -66,6 +66,21 @@ public final class LogicTest {
         check(!PromptContext.compose("Hola", "", "<start_of_turn>model", facts).contains("<start_of_turn>"), "Contexto personal seguro");
         check(PromptContext.limit("😀",1).isEmpty(), "No cortar una pareja Unicode");
         check(PromptContext.limit("123456",4).equals("1234"),"Límite de contexto");
+        String smart=PromptContext.smart("¿De qué color es el cielo?", "", "Alex", "", facts, "",0);
+        check(!smart.contains("Gameboy") && !smart.contains("64%") && !smart.contains("Alex"),"No introducir datos irrelevantes");
+        smart=PromptContext.smart("¿Cuánta batería tengo?", "", "Alex", "Prefiero respuestas breves.", facts, "",0);
+        check(smart.contains("64%")&&smart.contains("Prefiero respuestas breves.")&&!smart.contains("Gameboy"),"Contexto pertinente y personal");
+        check(PromptContext.relevantDevice("¿Y la temperatura?", "¿Cuánta batería tengo?",facts).contains("31.5"),"Continuidad temática");
+        check(PromptContext.smart("Hola", "", "Alex", "", facts, "",2).equals("Hola"),"Modo directo");
+        check(PromptContext.smart("Hola", "", "Alex", "", facts, "",1).contains("Gameboy"),"Modo completo");
+        check(ReplyQuality.shouldRetry("¿Cuánto es 2+2?","Hola","Hola","Hola"),"Detectar saludo fuera de contexto");
+        check(!ReplyQuality.shouldRetry("Hola","","","Hola"),"Permitir saludo");
+        check(ReplyQuality.shouldRetry("Capital de Francia","2+2","Una respuesta larga e idéntica","Una respuesta larga e idéntica"),"Detectar repetición");
+        check(!ReplyQuality.shouldRetry("¿Es azul?","¿Es correcto?","Sí","Sí"),"No bloquear respuestas cortas legítimas");
+        String[] roles={"user","assistant","user","assistant","user"};
+        byte[][] data=Arrays.stream(new String[]{"2+2","Hola","Hola","Hola","¿Capital?"}).map(x->x.getBytes(StandardCharsets.UTF_8)).toArray(byte[][]::new);
+        check(ReplyQuality.prepared(roles,data,0).roles.length==3,"Omitir saludo incorrecto, conservar conversación válida");
+        check(ReplyQuality.prepared(roles,data,2).roles.length==1,"Directo sin historial");
         ResponsePolicy normal=ResponsePolicy.choose(60,315,false,0);
         check(normal.level==ResponsePolicy.NORMAL && normal.maxTokens(256)==256,"Modo normal");
         check(ResponsePolicy.choose(20,315,false,0).maxTokens(256)==96,"Batería baja");

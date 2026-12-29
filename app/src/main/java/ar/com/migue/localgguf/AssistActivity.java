@@ -394,40 +394,31 @@ public final class AssistActivity extends Activity {
         final DeviceContext.Reading device = DeviceContext.read(this, settings.palette);
         final ResponsePolicy policy = device.policy;
         final String greeting = ResponsePolicy.greeting(device.date, settings.userName, session.greetedDate());
-        prepared[prepared.length - 1] = device.enrich(settings, prompt, !greeting.isEmpty()).getBytes(StandardCharsets.UTF_8);
+        final String priorQuestion=ReplyQuality.prior(prepared,-3), priorAnswer=ReplyQuality.prior(prepared,-2);
+        final String recovery=device.recovery(settings,prompt,priorQuestion,!greeting.isEmpty());
+        prepared[prepared.length - 1] = device.enrich(settings,prompt,priorQuestion,!greeting.isEmpty()).getBytes(StandardCharsets.UTF_8);
         if (policy.level != ResponsePolicy.NORMAL) state.setText(policy.label()+" · Procesando");
         final int current = epoch;
         final ModelRuntime.Request job = new ModelRuntime.Request();
         request = job; busy = true; controls();
         ModelRuntime.WORKER.execute(() -> {
-            Utf8Stream utf = new Utf8Stream();
-            final long[] last = {0};
-            int result = -1;
-            String failure = null;
-            try {
-                result = ModelRuntime.generate(job, file, preparedRoles, prepared, settings.template,
-                        settings.context, policy.maxTokens(settings.maxTokens), policy.threads(settings.threads), settings.temperature, bytes -> {
-                            utf.add(bytes);
-                            long now = SystemClock.elapsedRealtime();
-                            if (now-last[0] >= 80) {
-                                last[0] = now;
-                                String value = ResponsePolicy.decorate(greeting, utf.snapshot(false));
-                                if (!value.trim().isEmpty()) post(current, () -> {
-                                    state.setText(policy.level == ResponsePolicy.NORMAL ? "Local GGUF · Generando" : policy.label()+" · Generando");
-                                    response.setText(value);
-                                    response.setTextColor(overlayText);
-                                    autoScroll();
-                                });
-                            }
-                        });
-                if (result < 0) failure = "Error generando la respuesta.";
-            } catch (Exception | LinkageError ex) {
-                android.util.Log.e("LocalGGUF","Error en el asistente flotante",ex);
-                failure = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-            }
-            final String completed = ResponsePolicy.decorate(greeting, utf.snapshot(true));
-            final String error = failure;
-            final int code = result;
+            ChatInference.Result result=ChatInference.generate(job,file,preparedRoles,prepared,settings.template,settings.context,
+                    policy.maxTokens(settings.maxTokens),policy.threads(settings.threads),settings.temperature,settings.contextMode,
+                    prompt,priorQuestion,priorAnswer,recovery,(raw,retry)->{
+                String value=ResponsePolicy.decorate(greeting,raw);
+                post(current,()->{
+                    if(retry && raw.isEmpty()){
+                        state.setText("Repetición · Reformulando"); response.setText("Reformulando consulta…");
+                    } else if(!value.trim().isEmpty()){
+                        state.setText(retry?"Generando consulta reformulada…":
+                                policy.level==ResponsePolicy.NORMAL?"Local GGUF · Generando":policy.label()+" · Generando");
+                        response.setText(value); response.setTextColor(overlayText); autoScroll();
+                    }
+                });
+            });
+            final String completed=ResponsePolicy.decorate(greeting,result.raw);
+            final String error=result.failure;
+            final int code=result.code;
             post(current, () -> {
                 request = null; busy = false; controls();
                 if (completed.trim().isEmpty()) {
@@ -448,8 +439,10 @@ public final class AssistActivity extends Activity {
                     state.setTextColor(error == null ? overlayStatus : overlayError);
                     state.setText(error != null ? "Respuesta parcial · Error" :
                             code == 1 ? "Respuesta detenida" :
+                            code == 4 ? "Repetición · Probá modo Directo" :
                             code == 3 ? "Listo · Repetición evitada" :
                             code == 2 ? "Listo · Contexto ajustado" :
+                            result.retried ? "Listo · Consulta reformulada" :
                             policy.level == ResponsePolicy.NORMAL ? "Local GGUF · Listo" : "Listo · "+policy.label());
                     if (error != null) {
                         response.setText(completed + "\n\n" + error);

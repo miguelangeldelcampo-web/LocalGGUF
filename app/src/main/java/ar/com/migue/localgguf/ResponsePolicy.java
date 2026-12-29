@@ -34,14 +34,10 @@ final class ResponsePolicy {
                 level == ECONOMY ? "Respuesta breve" : "Respuesta normal";
     }
     String instruction(boolean festiveGreeting) {
-        String base = "Continuá esta conversación usando los turnos anteriores. " +
-                "Usá los datos actuales cuando sean relevantes; no repitas saludos ni datos porque sí. ";
-        if (level == VERY_SHORT)
-            base += "Por energía o temperatura, respondé en una frase breve y completa. ";
-        else if (level == ECONOMY)
-            base += "Por energía o temperatura, respondé en una o dos frases breves y completas. ";
-        if (festiveGreeting) base += "La interfaz agregará el saludo festivo; no lo repitas. ";
-        return base.trim();
+        // No repeated boilerplate in the prompt. Hard caps are applied independently.
+        if (level == VERY_SHORT) return "Respondé en una frase breve.";
+        if (level == ECONOMY) return "Respondé en una o dos frases breves.";
+        return "";
     }
 
     static String holiday(LocalDate date) {
