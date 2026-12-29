@@ -1,0 +1,32 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Internet and broad storage permissions are intentionally absent. -->
+    <application android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:label="Local GGUF" android:icon="@drawable/ic_app"
+        android:theme="@style/AppTheme" android:supportsRtl="true">
+        <activity android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Dedicated translucent activity, independent from the full-screen task. -->
+        <activity android:name=".AssistActivity"
+            android:exported="true"
+            android:theme="@style/AssistTheme"
+            android:taskAffinity="ar.com.migue.localgguf.assistant"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

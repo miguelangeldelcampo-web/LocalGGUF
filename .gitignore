@@ -1,0 +1,21 @@
+.gradle/
+.idea/
+**/.cxx/
+**/build/
+local.properties
+*.iml
+*.gguf
+*.part
+test-classes/
+# Local binaries, weights and private signing material
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+signing-password
+keystore.properties
+native-build/
+toolchain/
