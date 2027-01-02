@@ -6,7 +6,7 @@ package ar.com.migue.localgguf;
  * Both lips meet precisely at the original touch and at the moving fingertip.
  */
 final class TearGeometry {
-    static final long REPAIR_NANOS=300_000_000L;
+    static final long REPAIR_NANOS=650_000_000L;
     static final int CAPACITY=196;
     private static final float COVERAGE=.59f;
     private static final float TAU=(float)(Math.PI*2);
@@ -27,7 +27,7 @@ final class TearGeometry {
         // The mouth must expand along the horizontal tear, not flash as a tall curtain.
         // Bound its final depth to the remaining horizontal travel; this is
         // especially important on narrow portrait phones and near the edge.
-        openingHeight=Math.min(this.height*.65f,extent*.60f);
+        openingHeight=Math.min(this.height*.68f,extent*.66f);
         // Open the slit gently in the first few dp, then increase its depth
         // with the travelled distance all the way to the opposite edge.
         startRamp=Math.max(.01f,Math.min(extent*.20f,22*this.density));
@@ -58,15 +58,18 @@ final class TearGeometry {
             float swellBottom=sin(u*TAU*.86f+p2+1.05f);
             float rippleTop=sin(u*TAU*2.17f+p3+.4f);
             float rippleBottom=sin(u*TAU*1.91f-p1-1.4f);
-            roughTop[i]=1+.25f*swellTop+.125f*rippleTop+.045f*coarse(seed,i,8,97,13)+.012f*noise(seed,i*31+11);
-            roughBottom[i]=1+.29f*swellBottom+.145f*rippleBottom+.055f*coarse(seed,i,9,91,67)+.016f*noise(seed,i*37+29);
+            roughTop[i]=1+.29f*swellTop+.15f*rippleTop+.045f*coarse(seed,i,8,97,13)+.012f*noise(seed,i*31+11);
+            roughBottom[i]=1+.33f*swellBottom+.165f*rippleBottom+.055f*coarse(seed,i,9,91,67)+.016f*noise(seed,i*37+29);
             roughSeam[i]=.68f*sin(u*TAU*.62f+p2)+.32f*sin(u*TAU*1.38f-p3);
         }
     }
     /** Mean lip separation grows with horizontal travel, not just the area. */
     float depthFor(float length){
         float progress=extent>0?clamp(length/extent,0,1):0;
-        return openingHeight*progress*startEase(length);
+        // Acceleration of separation toward the end of the drag, rather than
+        // an even strip. Longer tears pull the fabric increasingly apart.
+        float stretch=.30f*progress+.70f*(float)Math.pow(progress,1.58);
+        return openingHeight*stretch*startEase(length);
     }
     float center(int column){return centers[column];}
     float lengthFor(float pointerX){return clamp(direction*(pointerX-originX),0,extent);}
@@ -88,7 +91,7 @@ final class TearGeometry {
         float rootTaper=Math.max(.0001f,Math.min(length*.28f,Math.max(9*density,extent*.10f)));
         float tipTaper=Math.max(.0001f,Math.min(length*.39f,Math.max(15*density,extent*.22f)));
         // Requested v0.17: the tear grows in height as well as length. The
-        // mean separation is proportional to travel after the gentle startup.
+        // mean separation increases nonlinearly after the gentle startup.
         // Thus revealed area increases continuously as BOTH dimensions grow.
         float depth=depthFor(length);
         targetArea=COVERAGE*depth*length*opening;
@@ -144,6 +147,9 @@ final class TearGeometry {
         // Organic elongated lens, shallow rear lip and deeper front lip, as
         // seen in a fabric tear photographed slightly from above.
         float profile=(float)Math.pow(Math.max(0,Math.sin(Math.PI*t)),.76);
+        // Asymmetric pull: sections closer to the progressing tear expand
+        // differently from the original seam; short narrow folds between lobes.
+        profile*=.77f+.36f*t+.10f*sin(TAU*t+.4f);
         profile*=.90f+.10f*smooth(distance/rootTaper)*smooth((length-distance)/tipTaper);
         float center=originY+(tipY-originY)*smooth(t);
         float seam=roughSeam[knot]*Math.min(24*density,depth*.145f)*profile;

@@ -221,8 +221,9 @@ final class TearLayout extends FrameLayout {
         long elapsed=Math.max(0L,frameTimeNanos-repairStart);
         float f=TearGeometry.repairFraction(elapsed);
         if(f<=0){finishRepair();return;}
-        length=fromLength*f;tipY=geometry.originY+(fromY-geometry.originY)*f;
-        opening=f;
+        float healing=(float)Math.sqrt(f);
+        length=fromLength*healing;tipY=geometry.originY+(fromY-geometry.originY)*healing;
+        opening=healing;
         tension=TearMaterialGeometry.releaseTension(releaseTension,f,elapsed);
         invalidate();
         Choreographer.getInstance().postFrameCallback(repairFrame);

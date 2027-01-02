@@ -26,6 +26,7 @@ final class ModelRuntime {
     private static volatile long deadline=NO_DEADLINE;
     private static volatile boolean inUse;
     private static volatile boolean releaseFailed;
+    private static String pendingReleaseReason; // worker only
     private static volatile String lastRelease="Todavía no se utilizó";
     private static final AtomicBoolean checkQueued=new AtomicBoolean();
     interface DeadlineListener { void changed(long elapsedDeadline); }
@@ -80,7 +81,7 @@ final class ModelRuntime {
     }
     private static void clearCacheState(){
         loadedPath=null;loadedDescription=null;cached=false;lastUse=-1;previousRequest=null;
-        releaseFailed=false;publishDeadline(NO_DEADLINE);
+        releaseFailed=false;pendingReleaseReason=null;publishDeadline(NO_DEADLINE);
     }
 
     // All native operations, including expiry, stay on the same serial worker.
@@ -101,12 +102,19 @@ final class ModelRuntime {
             android.util.Log.i("LocalGGUF","Modelo liberado: "+reason);
         }catch(LinkageError | RuntimeException ex){
             // Do not falsely report a release when native unload failed.
-            releaseFailed=true;
+            releaseFailed=true;pendingReleaseReason=reason;
             android.util.Log.w("LocalGGUF","No se pudo liberar el modelo; reintento programado",ex);
             scheduleExpiry(RETRY_RELEASE_MS);
         }
     }
     static void releaseWhenIdle(){WORKER.execute(()->releaseCached("Liberado al cambiar de modelo"));}
+    /** User-triggered release, queued behind any in-flight logical query. */
+    static void releaseManually(java.util.function.Consumer<Boolean> complete){
+        WORKER.execute(()->{
+            releaseCached("Liberado manualmente");
+            complete.accept(!cached);
+        });
+    }
     static void configureIdleMinutes(int minutes){
         int next=ModelResidencyPolicy.clampMinutes(minutes);
         if(idleMinutes!=next){idleMinutes=next;checkExpiry();}
@@ -135,11 +143,11 @@ final class ModelRuntime {
         if(inUse)return "En uso · el plazo empieza al terminar la respuesta";
         if(releaseFailed)return "Error al liberar · reintentando";
         long due=deadline;
-        if(due==NO_DEADLINE)return "Preparando plazo de descarga";
+        if(due==NO_DEADLINE)return "Preparando plazo de liberación";
         long ms=Math.max(0,due-SystemClock.elapsedRealtime());
-        if(ms==0)return "Descarga automática pendiente";
+        if(ms==0)return "Liberación automática pendiente";
         long seconds=(ms+999)/1000;
-        return String.format(java.util.Locale.ROOT,"Descarga automática en %02d:%02d",seconds/60,seconds%60);
+        return String.format(java.util.Locale.ROOT,"Liberación automática en %02d:%02d",seconds/60,seconds%60);
     }
     private static long delay(){
         return ModelResidencyPolicy.nextDelay(SystemClock.elapsedRealtime(),lastUse,connectedSince,idleMinutes);
@@ -156,7 +164,7 @@ final class ModelRuntime {
         if(releaseFailed){
             long left=deadline-SystemClock.elapsedRealtime();
             if(left>0&&deadline!=NO_DEADLINE){scheduleExpiry(left);return;}
-            releaseCached(expiryReason());return;
+            releaseCached(pendingReleaseReason==null?expiryReason():pendingReleaseReason);return;
         }
         long remaining=delay();
         if(remaining==0)releaseCached(expiryReason());
@@ -165,12 +173,12 @@ final class ModelRuntime {
     private static void expireAfterQuery(){
         cancelExpiry();
         if(cached){
-            releaseFailed=false;
+            releaseFailed=false;pendingReleaseReason=null;
             lastUse=SystemClock.elapsedRealtime();
             // A zero-delay expiry is queued after the entire logical query,
             // including its retry. The old deadline never carries over.
             scheduleExpiry(delay());
-            android.util.Log.i("LocalGGUF","Plazo de descarga armado: "+delay()+" ms");
+            android.util.Log.i("LocalGGUF","Plazo de liberación armado: "+delay()+" ms");
         }else publishDeadline(NO_DEADLINE);
     }
     // Worker only. The first actual generation request is the only path that loads weights.

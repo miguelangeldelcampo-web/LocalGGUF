@@ -34,6 +34,7 @@ public class MainActivity extends Activity {
     private boolean importingTear;
     private NotificationTicker ticker;
     private LinearLayout frequentRow;
+    private HorizontalScrollView frequentStrip;
     private FrameLayout shortcutSlot;
     private boolean statusError;
     private final Runnable ramTick = new Runnable() {
@@ -194,8 +195,8 @@ public class MainActivity extends Activity {
     private String version() {
         try {
             String value = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return value == null ? "0.17.1" : value;
-        } catch (Exception ignored) { return "0.17.1"; }
+            return value == null ? "0.18.0" : value;
+        } catch (Exception ignored) { return "0.18.0"; }
     }
 
     private void applyPalette(UiPalette chosen) {
@@ -229,7 +230,7 @@ public class MainActivity extends Activity {
         ramDetail.setText("RAM total: "+ModelStore.prettySize(m.total)
                 +"\nRAM usada (estimada): "+ModelStore.prettySize(m.used)+" ("+m.percent()+"%)"
                 +"\nRAM disponible: "+ModelStore.prettySize(m.available)
-                +"\nModelo en RAM: "+(reading.modelLoaded?"Cargado (M)":"Descargado (M—)")
+                +"\nModelo en RAM: "+(reading.modelLoaded?"Cargado (M)":"No cargado (M—)")
                 +"\n"+ModelRuntime.memoryStatus()
                 +"\nTemperatura de batería: "+ResourceMeter.temperature(reading.batteryTenths)
                 +"\nAlmacenamiento interno libre: "+ResourceMeter.size(reading.diskAvailable)
@@ -279,7 +280,7 @@ public class MainActivity extends Activity {
         if(appComposer!=null){appComposer.close();appComposer=null;}
         if(widgets!=null){widgets.close();widgets=null;}
         if(ticker!=null){ticker.close();ticker=null;}
-        shortcutSlot=null;frequentRow=null;
+        shortcutSlot=null;frequentRow=null;frequentStrip=null;
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,palette.floatingGradient());
         if(isWindow())gradient.setCornerRadius(dp(22));
         // Single minimal header: ticker occupies the former title slot.
@@ -354,8 +355,13 @@ public class MainActivity extends Activity {
         resourceLp.gravity=Gravity.END;resourceLp.bottomMargin=dp(3);footer.addView(resourceChip,resourceLp);
         shortcutSlot=new FrameLayout(this);
         if(!isWindow()){
-            frequentRow=horizontal();
-            shortcutSlot.addView(frequentRow,new FrameLayout.LayoutParams(-1,-1));
+            frequentStrip=new HorizontalScrollView(this);
+            frequentStrip.setHorizontalScrollBarEnabled(false);frequentStrip.setFillViewport(false);
+            frequentStrip.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            frequentRow=horizontal();frequentRow.setGravity(Gravity.CENTER_VERTICAL);
+            frequentStrip.addView(frequentRow,new FrameLayout.LayoutParams(-2,-1));
+            shortcutSlot.addView(frequentStrip,new FrameLayout.LayoutParams(-1,-1));
+            frequentStrip.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)sizeFrequent();});
         }
         LinearLayout composer = horizontal();
         composer.setBackground(shape(CARD, 18, BORDER)); composer.setPadding(dp(8), dp(5), dp(5), dp(5));
@@ -388,6 +394,7 @@ public class MainActivity extends Activity {
         send.setOnLongClickListener(v->{openFloatingFromComposer();return true;});
         composer.addView(send, new LinearLayout.LayoutParams(-2, -2));
         appComposer=new AppComposer(this,input,palette,this::updateComposerControls);
+        appComposer.setMenuAnchor(appsButton);
         appComposer.setFloatingOpened(()->{
             if(!generating){input.setText("");hideComposerKeyboard();setStatus("",false);}
         });
@@ -419,21 +426,31 @@ public class MainActivity extends Activity {
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             name.setPadding(dp(8),0,dp(8),0);
             name.setBackground(shape(CARD,18,BORDER));
-            name.setContentDescription("Abrir "+e.label+"; mantené pulsado para ventana flotante; deslizá a la izquierda para propiedades");
+            name.setContentDescription("Abrir "+e.label+"; mantené pulsado para ventana flotante");
             name.setClickable(true);name.setFocusable(true);
             name.setOnClickListener(v->{if(appComposer!=null&&appComposer.launch(e)){if(!generating){input.setText("");hideComposerKeyboard();setStatus("",false);}}else setStatus("No se pudo abrir "+e.label,true);});
             name.setOnLongClickListener(v->{if(appComposer!=null)appComposer.launchFloating(e);return true;});
-            AppPropertySwipe.bindView(name,()->{if(appComposer!=null)appComposer.openProperties(e);},false);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(34),1f);
+            // Horizontal gestures here belong to the scroll strip, not to row actions.
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(100),dp(34));
             lp.leftMargin=dp(2);lp.rightMargin=dp(2);frequentRow.addView(name,lp);
         }
+        sizeFrequent();if(frequentStrip!=null)frequentStrip.scrollTo(0,0);
         syncShortcuts();
+    }
+    private void sizeFrequent(){
+        if(frequentRow==null||frequentStrip==null)return;
+        int width=frequentStrip.getWidth()>0?frequentStrip.getWidth():Math.max(dp(90),getResources().getDisplayMetrics().widthPixels-dp(24));
+        int cell=AppMenuGeometry.itemWidth(width,dp(2));
+        for(int i=0;i<frequentRow.getChildCount();i++){
+            View child=frequentRow.getChildAt(i);ViewGroup.LayoutParams lp=child.getLayoutParams();
+            if(lp.width!=cell){lp.width=cell;child.setLayoutParams(lp);}
+        }
     }
     private void syncShortcuts(){
         if(shortcutSlot==null)return;
         boolean matches=appComposer!=null&&appComposer.visible();
         boolean frequent=frequentRow!=null&&frequentRow.getChildCount()>0;
-        if(frequentRow!=null)frequentRow.setVisibility(!matches&&frequent?View.VISIBLE:View.GONE);
+        if(frequentStrip!=null)frequentStrip.setVisibility(!matches&&frequent?View.VISIBLE:View.GONE);
         shortcutSlot.setVisibility(matches||frequent?View.VISIBLE:View.GONE);
     }
     private void showUsageSettings(){
@@ -492,6 +509,7 @@ public class MainActivity extends Activity {
         if(!isWindow()){labels.add(NotificationFeed.granted(this)?"Notificaciones":"Notificaciones · Autorizar acceso");actions.add(this::showNotificationSettings);}
         if(!isWindow()){labels.add("Imagen del rasgado");actions.add(this::showTearSettings);}
         if(!isWindow()){labels.add("Abrir ventana flotante");actions.add(()->WindowMode.open(this,currentDraft()));}
+        labels.add("Aplicaciones ocultas");actions.add(()->{if(appComposer!=null)ui.post(()->{if(appComposer!=null)appComposer.showHidden();});});
         labels.add("Ajustes avanzados");actions.add(this::showSettings);
         RoundedMenus.builder(this,palette).setTitle("Ajustes")
                 .setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run())
@@ -530,7 +548,7 @@ public class MainActivity extends Activity {
         if(isWindow()||importingTear)return;
         RoundedMenus.builder(this,palette).setTitle("Imagen del rasgado")
                 .setMessage((TearBackdrop.customized(this)?"Imagen personalizada":"Paisaje integrado")+
-                        "\nDeslizá horizontalmente en el área de conversación de la pantalla principal. La abertura sigue tu dedo y se repara al soltarlo en 300 ms.")
+                        "\nDeslizá horizontalmente en el área de conversación de la pantalla principal. La abertura sigue tu dedo y se repara al soltarlo en 650 ms.")
                 .setPositiveButton("Cambiar imagen",(d,w)->pickTearImage())
                 .setNeutralButton("Restaurar",(d,w)->{
                     TearBackdrop.reset(this);
@@ -932,15 +950,28 @@ public class MainActivity extends Activity {
         addSpace(box,8);
         box.addView(button("Estadísticas de aplicaciones más usadas",false,this::showUsageSettings));
         addSpace(box,8);
+        TextView hiddenAppsButton=button("Aplicaciones ocultas",false,()->{});
+        hiddenAppsButton.setOnClickListener(v->{if(appComposer!=null)appComposer.showHidden(v);});
+        box.addView(hiddenAppsButton);addSpace(box,8);
         if(!isWindow())box.addView(button("Imagen del rasgado",false,this::showTearSettings));
         if(!isWindow())box.addView(button("Abrir ventana flotante",false,()->WindowMode.open(this,currentDraft())));
         box.addView(text("Escribí el nombre de una app instalada y pulsá Enviar o Enter. Mantené pulsado el nombre o Enviar para solicitar una ventana flotante. Usá /chat para forzar una consulta al modelo.",12,MUTED,false));
         addSpace(box,14);
         box.addView(text("Memoria del modelo",16,palette.title,true));
-        box.addView(text("Se carga automáticamente al consultar. La descarga libera RAM sin borrar el archivo GGUF ni la conversación.",13,MUTED,false));
-        EditText idleField=profileField(box,"Descargar tras inactividad (minutos)",Integer.toString(settings.idleMinutes),"1–120",3,false);
+        box.addView(text("Se carga automáticamente al consultar. Liberar el modelo quita los pesos de la RAM, sin borrar el archivo GGUF ni la conversación.",13,MUTED,false));
+        EditText idleField=profileField(box,"Liberar RAM tras inactividad (minutos)",Integer.toString(settings.idleMinutes),"1–120",3,false);
         idleField.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        box.addView(text("De 1 a 120 minutos, contados desde que termina la última respuesta. Si el teléfono está suspendido, se libera al volver a ejecutarse. También se descarga tras 10 minutos consecutivos conectado al cargador, al terminar la consulta.",12,MUTED,false));
+        box.addView(text("De 1 a 120 minutos, contados desde que termina la última respuesta. Si el teléfono está suspendido, se libera al volver a ejecutarse. También se libera de RAM tras 10 minutos consecutivos conectado al cargador, al terminar la consulta.",12,MUTED,false));
+        addSpace(box,8);
+        TextView unloadButton=button("Liberar modelo de RAM",false,()->{});
+        unloadButton.setOnClickListener(v->{
+            unloadButton.setEnabled(false);unloadButton.setText("Liberando modelo…");
+            ModelRuntime.releaseManually(ok->post(()->{
+                unloadButton.setEnabled(true);unloadButton.setText("Liberar modelo de RAM");
+                updateRam();Toast.makeText(this,ok?"Modelo liberado de RAM. Se conserva el archivo GGUF.":"No se pudo liberar todavía; se reintentará.",Toast.LENGTH_SHORT).show();
+            }));
+        });
+        box.addView(unloadButton);addSpace(box,8);
         box.addView(note);
         Spinner contextModeChoice=selector(box,"Contexto para el modelo",ChatSettings.CONTEXT_MODES,settings.contextMode);
         box.addView(text("Inteligente: usa los datos pertinentes y conserva la conversación. Completo: envía todos los datos. Directo: solo la pregunta, sin historial ni perfil; permite diagnosticar repeticiones.",12,MUTED,false));

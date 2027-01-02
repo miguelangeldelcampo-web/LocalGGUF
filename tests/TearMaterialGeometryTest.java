@@ -88,14 +88,14 @@ public final class TearMaterialGeometryTest {
                 check(material.top.cloth.xy==originalBuffer,"same mesh buffer, no reallocation");
                 frames++;
             }
-            for(int ms=0;ms<=300;ms+=10){
+            for(int ms=0;ms<=650;ms+=10){
                 long elapsed=ms*1_000_000L;float f=TearGeometry.repairFraction(elapsed);
                 float tension=TearMaterialGeometry.releaseTension(1.27f,f,elapsed);
                 check(tension>=.72f&&tension<=1.36f,"bounded damped elasticity");
-                if(ms==300){near(tension,1,0,"neutral material after repair");near(f,0,0,"aperture closed");}
+                if(ms==650){near(tension,1,0,"neutral material after repair");near(f,0,0,"aperture closed");}
             }
         }
         double ms=(System.nanoTime()-start)/1_000_000d;
-        System.out.printf(java.util.Locale.ROOT,"PASS: %,d material frames, clipped shadows/section, fixed attachments, UVs, buffer reuse, smooth fade, 300-ms settling (desktop verification %.0f ms).%n",frames,ms);
+        System.out.printf(java.util.Locale.ROOT,"PASS: %,d material frames, clipped shadows/section, fixed attachments, UVs, buffer reuse, smooth fade, 650-ms settling (desktop verification %.0f ms).%n",frames,ms);
     }
 }

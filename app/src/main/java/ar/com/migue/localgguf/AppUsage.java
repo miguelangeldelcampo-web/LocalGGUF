@@ -50,13 +50,13 @@ final class AppUsage {
                     for(Map.Entry<String,UsageStats> e:all.entrySet())
                         if(visible.contains(e.getKey()) && e.getValue()!=null && e.getValue().getTotalTimeInForeground()>0)
                             scores.put(e.getKey(),e.getValue().getTotalTimeInForeground());
-                    if(!scores.isEmpty())return new Ranking(FrequentApps.top(apps,scores,3),true);
+                    if(!scores.isEmpty())return new Ranking(FrequentApps.top(apps,scores,10),true);
                 }
             }catch(RuntimeException ex){android.util.Log.w("LocalGGUF","Acceso de uso no disponible; se usan aperturas locales");}
         }
         SharedPreferences prefs=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
         for(String pkg:visible)scores.put(pkg,prefs.getLong(pkg,0L));
-        return new Ranking(FrequentApps.top(apps,scores,3),false);
+        return new Ranking(FrequentApps.top(apps,scores,10),false);
     }
     private AppUsage(){}
 }

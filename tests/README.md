@@ -132,3 +132,7 @@ TearGeometryTest conserva los 35.000 estados de arrastre y valida además la sep
 ## v0.17.1 — Vencimiento absoluto del modelo
 
 LazyRuntimeTest verifica específicamente un plazo de 5 minutos, avance del reloj elapsedRealtime sin ejecutar el temporizador relativo, inspecciones del indicador antes y después del vencimiento, plazo intacto por las inspecciones, descarga exitosa, ausencia de falso M— si falla el JNI, reintento de liberación, archivo GGUF intacto y recarga automática. Prueba física pendiente: consultar con el modelo, inspeccionar el contador, esperar 5 minutos con pantalla encendida y otra vez con pantalla apagada; comprobar M— al volver a ejecutar la app, conservar conversación y enviar otra consulta. La alarma no despertadora es de respaldo y Android puede diferirla.
+
+## v0.18.0 — menú flotante, ocultas y memoria
+
+AppMenuTest valida filtrado/restauración por paquete, exclusión de autocompletado y ranking, diez apps ordenadas, tres celdas iniciales, 10.000 posiciones de panel acotadas, y desenfoque local del búfer. GesturePolicyTest prueba deslizamientos a ambos lados y prioridad vertical/tap. TearGeometryTest y TearMaterialGeometryTest verifican apertura no lineal y cierre de 650 ms. LazyRuntimeTest comprueba además liberación manual, motivo, archivo intacto, indicador y recarga. Las pruebas JVM no sustituyen la validación física de ventanas PixelCopy, vibración o GPU.

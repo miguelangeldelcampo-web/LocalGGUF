@@ -7,6 +7,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.view.HapticFeedbackConstants;
 import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -37,7 +39,12 @@ final class AppComposer implements AutoCloseable {
     private final UiPalette palette;
     private final Runnable changed;
     private final TextWatcher watcher;
-    private List<AppSearch.Entry> apps=Collections.emptyList(), matches=Collections.emptyList();
+    private List<AppSearch.Entry> allApps=Collections.emptyList(),apps=Collections.emptyList(),matches=Collections.emptyList();
+    private View menuAnchor;
+    private AppListPopup menu;
+    private boolean menuHidden,menuMatches;
+    private final SharedPreferences visibilityPrefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener visibilityChanged;
     private String selectedKey="";
     private AppUsage.Ranking frequent=new AppUsage.Ranking(Collections.emptyList(),false);
     private Runnable rankingChanged=()->{}, floatingOpened=()->{};
@@ -48,6 +55,9 @@ final class AppComposer implements AutoCloseable {
     };
     AppComposer(Activity host,EditText input,UiPalette palette,Runnable changed) {
         this.host=host; this.input=input; this.palette=palette; this.changed=changed;
+        menuAnchor=input;visibilityPrefs=HiddenApps.prefs(host);
+        visibilityChanged=(p,key)->{if(HiddenApps.KEY.equals(key)&&!closed)host.runOnUiThread(this::visibilityUpdated);};
+        visibilityPrefs.registerOnSharedPreferenceChangeListener(visibilityChanged);
         strip=new HorizontalScrollView(host);
         strip.setHorizontalScrollBarEnabled(false); strip.setFillViewport(false);
         options=new LinearLayout(host); options.setOrientation(LinearLayout.HORIZONTAL);
@@ -65,6 +75,19 @@ final class AppComposer implements AutoCloseable {
         input.addTextChangedListener(watcher);
     }
     View view(){return strip;}
+    void setMenuAnchor(View anchor){menuAnchor=anchor==null?input:anchor;}
+    private void dismissMenu(){if(menu!=null){menu.dismiss();menu=null;}}
+    private void refreshMenu(){
+        if(menu!=null&&menu.showing())
+            menu.replace(menuHidden?AppVisibility.filter(allApps,HiddenApps.packages(host),true):menuMatches?matches:apps);
+    }
+    private void visibilityUpdated(){
+        if(closed)return;
+        java.util.Set<String> hidden=HiddenApps.packages(host);
+        apps=AppVisibility.filter(allApps,hidden,false);
+        frequent=new AppUsage.Ranking(AppVisibility.filter(frequent.apps,hidden,false),frequent.deviceUsage);
+        render();rankingChanged.run();refreshMenu();refresh();
+    }
     AppUsage.Ranking ranking(){return frequent;}
     void setRankingChanged(Runnable listener){rankingChanged=listener;listener.run();}
     void setFloatingOpened(Runnable listener){floatingOpened=listener;}
@@ -88,6 +111,7 @@ final class AppComposer implements AutoCloseable {
         refresh();
     }
     void pause(){
+        dismissMenu();
         if(observing){try{host.unregisterReceiver(packages);}catch(RuntimeException ignored){} observing=false;}
     }
     void refresh(){
@@ -106,10 +130,15 @@ final class AppComposer implements AutoCloseable {
                 }
             }catch(RuntimeException ex){android.util.Log.w("LocalGGUF","Error consultando apps",ex);}
             List<AppSearch.Entry> sorted=AppSearch.sorted(found);
-            AppUsage.Ranking ranking=AppUsage.rank(host,sorted);
+            List<AppSearch.Entry> visible=AppVisibility.filter(sorted,HiddenApps.packages(host),false);
+            AppUsage.Ranking ranking=AppUsage.rank(host,visible);
             host.runOnUiThread(()->{
                 if(closed||current!=revision)return;
-                loading=false; apps=sorted;frequent=ranking;render();rankingChanged.run();
+                loading=false;allApps=sorted;
+                java.util.Set<String> hidden=HiddenApps.packages(host);
+                apps=AppVisibility.filter(allApps,hidden,false);
+                frequent=new AppUsage.Ranking(AppVisibility.filter(ranking.apps,hidden,false),ranking.deviceUsage);
+                render();rankingChanged.run();refreshMenu();
             });
         });
     }
@@ -160,25 +189,29 @@ final class AppComposer implements AutoCloseable {
     }
     void choose(boolean onlyMatches){choose(onlyMatches,false);}
     void choose(boolean onlyMatches,boolean floating){
-        final List<AppSearch.Entry> list=onlyMatches?matches:apps;
-        if(list.isEmpty()){
-            RoundedMenus.builder(host,palette).setTitle("Aplicaciones").setMessage(loading?"Buscando aplicaciones…":"No hay aplicaciones disponibles.")
-                    .setPositiveButton("Cerrar",null).show();return;
-        }
-        String[] labels=new String[list.size()];
-        for(int i=0;i<labels.length;i++)labels[i]=AppSearch.display(list.get(i),list);
-        AlertDialog dialog=RoundedMenus.builder(host,palette)
-                .setTitle(floating?"Abrir en ventana":"Elegí una app")
-                .setItems(labels,(d,i)->{if(floating)launchFloating(list.get(i));else select(list.get(i));})
-                .setNegativeButton("Cancelar",null).create();
-        RoundedMenus.show(dialog,palette);
-        AppPropertySwipe.bindList(dialog.getListView(),i->{
-            if(i>=0&&i<list.size()){dialog.dismiss();openProperties(list.get(i));}
-        });
-        dialog.getListView().setOnItemLongClickListener((parent,v,i,id)->{
-            dialog.dismiss();launchFloating(list.get(i));return true;
-        });
+        showMenu(onlyMatches,floating,false,menuAnchor);
     }
+    void showHidden(){showHidden(menuAnchor);}
+    void showHidden(View anchor){showMenu(false,false,true,anchor);}
+    private void showMenu(boolean onlyMatches,boolean floating,boolean hidden,View anchor){
+        if(closed)return;
+        dismissMenu();menuHidden=hidden;menuMatches=onlyMatches;
+        List<AppSearch.Entry> entries=hidden?AppVisibility.filter(allApps,HiddenApps.packages(host),true):onlyMatches?matches:apps;
+        menu=new AppListPopup(host,palette,anchor==null?input:anchor,
+                hidden?"Aplicaciones ocultas":floating?"Abrir en ventana":onlyMatches?"Coincidencias":"Aplicaciones",hidden,onlyMatches&&!floating,entries,
+                e->{
+                    if(hidden){feedback();HiddenApps.set(host,e.pkg,false);toast(e.label+" visible nuevamente");}
+                    else {dismissMenu();if(floating)launchFloating(e);else if(onlyMatches)select(e);
+                        else if(launch(e))floatingOpened.run();else toast("No se pudo abrir "+e.label);}
+                },
+                hidden?null:e->{dismissMenu();launchFloating(e);},
+                e->{dismissMenu();openProperties(e);},
+                e->{HiddenApps.set(host,e.pkg,!hidden);toast(hidden?e.label+" visible nuevamente":e.label+" oculta. Podés restaurarla en Ajustes.");});
+        menu.show();
+        if(allApps.isEmpty()&&!loading)refresh();
+    }
+    private void feedback(){host.getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);}
+    private void toast(String text){android.widget.Toast.makeText(host,text,android.widget.Toast.LENGTH_SHORT).show();}
     void openProperties(AppSearch.Entry e){
         try{
             host.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -190,13 +223,14 @@ final class AppComposer implements AutoCloseable {
     }
     /** Long press requests a native window for a third-party app. No hidden APIs or model load. */
     void launchFloating(AppSearch.Entry e){
+        if(HiddenApps.packages(host).contains(e.pkg)){refresh();return;}
         if(!WindowMode.supported(host)){
             offerNormal(e,"Tu Android no anuncia soporte de ventanas libres para otras aplicaciones.");
             return;
         }
         try{
             host.startActivity(launchIntent(e),WindowMode.options(host).toBundle());
-            AppUsage.record(host,e);floatingOpened.run();
+            AppUsage.record(host,e);feedback();floatingOpened.run();
         }catch(RuntimeException ex){
             android.util.Log.w("LocalGGUF","No se pudo solicitar ventana flotante",ex);
             offerNormal(e,"Android no permitió abrir la aplicación en ventana.");
@@ -218,13 +252,14 @@ final class AppComposer implements AutoCloseable {
     }
     /** Only invoked from the user's explicit action. */
     boolean launch(AppSearch.Entry e){
+        if(HiddenApps.packages(host).contains(e.pkg)){refresh();return false;}
         try{
             host.startActivity(launchIntent(e));
-            AppUsage.record(host,e);return true;
+            AppUsage.record(host,e);feedback();return true;
         }catch(RuntimeException ex){
             android.util.Log.w("LocalGGUF","No se pudo abrir la app seleccionada",ex);
             selectedKey="";refresh();return false;
         }
     }
-    @Override public void close(){closed=true;revision++;pause();input.removeTextChangedListener(watcher);}
+    @Override public void close(){closed=true;revision++;pause();visibilityPrefs.unregisterOnSharedPreferenceChangeListener(visibilityChanged);input.removeTextChangedListener(watcher);}
 }

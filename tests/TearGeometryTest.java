@@ -63,19 +63,19 @@ public final class TearGeometryTest {
             near(g.lengthFor(x-direction*20),0,.002f,"reverse to origin");
             // Animated closure is strictly finite and returns to exactly zero.
             float initial=g.extent*.78f,from=tipY,last=Float.MAX_VALUE;
-            for(int ms=0;ms<=300;ms+=10){
+            for(int ms=0;ms<=650;ms+=10){
                 float f=TearGeometry.repairFraction(ms*1_000_000L);
-                if(f>0){shape(g,initial*f,y+(from-y)*f,f);
+                if(f>0){float healing=(float)Math.sqrt(f);shape(g,initial*healing,y+(from-y)*healing,healing);
                     check(g.area<=last+.15f,"repair area decreases");
                     last=g.area;
                 }else check(g.build(0,y,0)==0,"fully repaired");
             }
         }
         near(TearGeometry.repairFraction(0),1,0,"repair begins immediately");
-        check(TearGeometry.repairFraction(150_000_000)>0,"repair in progress");
-        check(TearGeometry.repairFraction(299_000_000)>0,"not before 300ms");
-        near(TearGeometry.repairFraction(300_000_000),0,0,"terminates at exactly 300ms");
-        near(TearGeometry.repairFraction(400_000_000),0,0,"no reopening");
+        check(TearGeometry.repairFraction(325_000_000)>0,"repair in progress");
+        check(TearGeometry.repairFraction(649_000_000)>0,"not before 650ms");
+        near(TearGeometry.repairFraction(650_000_000),0,0,"terminates at exactly 650ms");
+        near(TearGeometry.repairFraction(800_000_000),0,0,"no reopening");
         // Stable mirrored geometry, deliberately identical in left/right directions.
         TearGeometry left=new TearGeometry(),right=new TearGeometry();
         left.begin(360,700,30,290,1,1);right.begin(360,700,330,290,-1,1);
@@ -99,7 +99,9 @@ public final class TearGeometryTest {
             if(pct==20)early=mean;
             if(pct==100)late=mean;
         }
-        check(late>early*4.5f,"late aperture visibly wider than early aperture");
+        check(late>early*5.0f,"late aperture visibly wider than early aperture");
+        float quarter=wave.depthFor(wave.extent*.25f),half=wave.depthFor(wave.extent*.5f),three=wave.depthFor(wave.extent*.75f);
+        check(three-half>half-quarter,"nonuniform accelerating opening");
         // Count sign changes in smoothed edge slopes over the middle 70%.
         // Multiple broad lobes distinguish the new seam from a simple oval.
         float lastTop=0,lastBottom=0;
@@ -111,6 +113,6 @@ public final class TearGeometryTest {
             lastTop=a;lastBottom=b;
         }
         check(topBends>=2&&bottomBends>=2,"both lips contain multiple broad organic waves");
-        System.out.println("PASS: "+tested+" drag states, matching finger and initial point, bounds, proportional/monotonic area, stable sinusoidal edges, growing mean opening, mirrored directions and 300-ms automatic repair.");
+        System.out.println("PASS: "+tested+" drag states, matching finger and initial point, bounds, proportional/monotonic area, stable sinusoidal edges, growing mean opening, mirrored directions and 650-ms automatic repair.");
     }
 }

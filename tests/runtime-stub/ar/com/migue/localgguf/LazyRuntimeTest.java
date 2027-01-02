@@ -63,7 +63,7 @@ public class LazyRuntimeTest {
             for(int i=0;i<100;i++)ModelRuntime.checkDue();
             drain();
             check(ModelRuntime.isLoaded()&&alarm[0]==fiveMinuteDeadline,"resource ticks do not extend expiry");
-            check(ModelRuntime.memoryStatus().startsWith("Descarga automática en"),"countdown shows actual deadline");
+            check(ModelRuntime.memoryStatus().startsWith("Liberación automática en"),"countdown shows actual deadline");
             SystemClock.advance(m+1000);
             for(int i=0;i<100;i++)ModelRuntime.checkDue();
             drain();
@@ -83,7 +83,14 @@ public class LazyRuntimeTest {
             check(model.isFile(),"model file still present");
             ask(new ModelRuntime.Request(),model);
             check(ModelRuntime.isLoaded()&&NativeEngine.loads==7,"automatic reloading after watchdog");
-            System.out.println("PASS: lazy load, cancel, cache, idle, power, reconnect, retry, file retention, 5-minute elapsed deadline during suspend, watchdog, non-resetting ticks, failure retry and automatic reload.");
+            java.util.concurrent.CompletableFuture<Boolean> released=new java.util.concurrent.CompletableFuture<>();
+            ModelRuntime.releaseManually(released::complete);
+            check(released.get(10,TimeUnit.SECONDS)&&!ModelRuntime.isLoaded(),"manual release");
+            check(model.isFile()&&NativeEngine.unloads==7,"manual release preserves GGUF");
+            check(ModelRuntime.memoryStatus().contains("manualmente"),"manual reason");
+            ask(new ModelRuntime.Request(),model);
+            check(ModelRuntime.isLoaded()&&NativeEngine.loads==8,"lazy reload after manual release");
+            System.out.println("PASS: lazy load, cancel, cache, idle, power, reconnect, retry, file retention, 5-minute elapsed deadline during suspend, watchdog, non-resetting ticks, failure retry, manual RAM release and automatic reload.");
         }finally{ModelRuntime.releaseWhenIdle();drain();ModelRuntime.WORKER.shutdownNow();model.delete();}
     }
 }

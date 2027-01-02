@@ -44,7 +44,7 @@ final class ResourceMeter {
         String ram=size(r.ram.total>0?r.ram.available:-1), disk=size(r.diskAvailable);
         String temp=temperature(r.batteryTenths);
         view.setText("RAM "+ram+" · "+(r.modelLoaded?"M":"M—")+" · Bat "+temp+" · Disco "+disk);
-        view.setContentDescription("Memoria RAM disponible "+ram+", modelo "+(r.modelLoaded?"cargado":"descargado")+
+        view.setContentDescription("Memoria RAM disponible "+ram+", modelo "+(r.modelLoaded?"cargado en RAM":"no cargado en RAM")+
                 ", temperatura de batería "+temp+", almacenamiento interno disponible "+disk);
     }
     private ResourceMeter(){}
