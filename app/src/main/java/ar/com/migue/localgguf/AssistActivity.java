@@ -39,10 +39,13 @@ import java.nio.charset.StandardCharsets;
 public final class AssistActivity extends Activity {
     private UiPalette palette=UiPalette.get(UiPalette.DEFAULT_ID);
     private int overlayText, overlayStatus, overlayError, overlayShadow;
-    private TextView ramMini;
+    private TextView resourceChip;
+    private AppComposer appComposer;
+    private AssistantBlur blur;
+    private boolean resumed;
     private final Runnable ramTick=new Runnable() {
         @Override public void run() {
-            if (destroyed || !expanded || ramMini==null) return;
+            if (destroyed || !resumed || resourceChip==null) return;
             updateRam();
             main.postDelayed(this,2000);
         }
@@ -51,7 +54,7 @@ public final class AssistActivity extends Activity {
     private final FloatingSession session = FloatingSession.INSTANCE;
     private FrameLayout root;
     private LinearLayout panel, responseRegion;
-    private ScrollView responseScroll;
+    private TailScrollView responseScroll;
     private TextView response, state, send, openApp;
     private EditText input;
     private ValueAnimator resize;
@@ -73,6 +76,7 @@ public final class AssistActivity extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        blur=new AssistantBlur(getWindow(),getWindowManager(),getResources().getDisplayMetrics().density);
         build();
         reset();
     }
@@ -106,22 +110,15 @@ public final class AssistActivity extends Activity {
     }
 
     private void updateRam() {
-        try {
-            ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
-            ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(info);
-            RamSnapshot m=new RamSnapshot(info.totalMem,info.availMem,info.lowMemory);
-            ramMini.setText(m.total>0?"RAM "+m.percent()+"%":"RAM —");
-            ramMini.setContentDescription(m.total>0?"RAM usada "+ModelStore.prettySize(m.used)+", disponible "+ModelStore.prettySize(m.available):"RAM no disponible");
-        } catch (RuntimeException ex) { ramMini.setText("RAM —"); }
+        ResourceMeter.show(resourceChip,ResourceMeter.read(this));
     }
-
     private void startRam() {
         main.removeCallbacks(ramTick);
-        if (expanded) main.post(ramTick);
+        if(resumed) main.post(ramTick);
     }
-
+    
     private GradientDrawable panelBackground(boolean open) {
-        if (!open) return rounded(palette.background,23,palette.border);
+
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,palette.floatingGradient());
         gradient.setCornerRadius(dp(23));
         return gradient;
@@ -131,7 +128,7 @@ public final class AssistActivity extends Activity {
 
     private GradientDrawable rounded(int fill, int radius, int stroke) {
         GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(radius));
+        d.setColor(fill==Color.TRANSPARENT?Color.TRANSPARENT:UiPalette.readableAlpha(fill,214,UiPalette.legible(palette.sourceText,fill))); d.setCornerRadius(dp(radius));
         if (stroke != 0) d.setStroke(dp(1), stroke);
         return d;
     }
@@ -161,6 +158,7 @@ public final class AssistActivity extends Activity {
     }
 
     private void build() {
+        if(appComposer!=null){appComposer.close();appComposer=null;}
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setFocusableInTouchMode(true);
@@ -187,11 +185,8 @@ public final class AssistActivity extends Activity {
         state.setMaxLines(1);
         state.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(state, new LinearLayout.LayoutParams(0, dp(25), 1f));
-        ramMini=label("",11,overlayText,true); halo(ramMini);
-        ramMini.setPadding(dp(5),0,dp(2),0); ramMini.setSingleLine(true);
-        header.addView(ramMini,new LinearLayout.LayoutParams(-2,dp(25)));
         TextView fresh = action("+", "Nueva conversación", Color.TRANSPARENT, overlayText, () -> {
-            new android.app.AlertDialog.Builder(this).setTitle("¿Nueva conversación?")
+            RoundedMenus.builder(this,palette).setTitle("¿Nueva conversación?")
                     .setMessage("Se reiniciará el contexto de esta sesión del asistente.")
                     .setNegativeButton("Cancelar",null).setPositiveButton("Nuevo chat",(d,w) -> {
                         session.clear(); reset();
@@ -204,7 +199,7 @@ public final class AssistActivity extends Activity {
         header.addView(close, new LinearLayout.LayoutParams(dp(38), dp(32)));
         responseRegion.addView(header, new LinearLayout.LayoutParams(-1, dp(32)));
 
-        responseScroll = new ScrollView(this);
+        responseScroll = new TailScrollView(this);
         responseScroll.setFillViewport(false);
         responseScroll.setVerticalScrollBarEnabled(true);
         response = label("", 16, overlayText, false);
@@ -225,6 +220,7 @@ public final class AssistActivity extends Activity {
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             dismiss();
         });
+        openApp.setOnLongClickListener(v->{if(!busy){WindowMode.open(this,input.getText().toString());dismiss();}return true;});
         responseRegion.addView(openApp, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(responseRegion, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -233,7 +229,7 @@ public final class AssistActivity extends Activity {
         composer.setPadding(dp(8), dp(2), dp(4), dp(2));
         input = new EditText(this);
         input.setTextColor(palette.cardText); input.setHintTextColor(palette.cardMuted);
-        input.setTextSize(16); input.setHint("Preguntá lo que quieras…");
+        input.setTextSize(16); input.setHint("App o mensaje…");
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setPadding(dp(8), 0, dp(6), 0);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -255,13 +251,32 @@ public final class AssistActivity extends Activity {
         composer.addView(input, new LinearLayout.LayoutParams(0, -1, 1f));
         send = action("↑", "Enviar", palette.enter, palette.buttonText, this::submit);
         composer.addView(send, new LinearLayout.LayoutParams(dp(48), dp(44)));
+        send.setOnLongClickListener(v->{openFloatingFromComposer();return true;});
+        appComposer=new AppComposer(this,input,palette,()->{
+            controls();
+            if(!expanded&&panel!=null)setPanelHeight(collapsedHeight());
+            else if(expanded)root.post(this::fitExpanded);
+        });
+        appComposer.setFloatingOpened(()->{input.setText("");dismiss();});
+        panel.addView(appComposer.view(),new LinearLayout.LayoutParams(-1,dp(34)));
+        resourceChip=label("",11,palette.cardText,true);
+        resourceChip.setGravity(Gravity.CENTER);resourceChip.setMaxLines(2);
+        resourceChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        resourceChip.setPadding(dp(9),0,dp(9),0);
+        resourceChip.setBackground(rounded(palette.card,12,palette.border));
+        LinearLayout.LayoutParams metricLp=new LinearLayout.LayoutParams(-2,metricHeight());
+        metricLp.gravity=Gravity.END;metricLp.bottomMargin=dp(3);
+        panel.addView(resourceChip,metricLp);
         panel.addView(composer, new LinearLayout.LayoutParams(-1, dp(50)));
+        updateRam();
+        if(resumed)appComposer.resume();
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (expanded && b-t != ob-ot) fitExpanded();
         });
     }
 
-    private int collapsedHeight() { return dp(64); }
+    private int metricHeight(){return dp(30*Math.max(1f,getResources().getConfiguration().fontScale));}
+    private int collapsedHeight() { return dp(68)+metricHeight()+(appComposer!=null&&appComposer.visible()?dp(34):0); }
 
     /** One third of the usable display, adapting if IME or rotation changes the space. */
     private int expandedHeight() {
@@ -300,7 +315,7 @@ public final class AssistActivity extends Activity {
     private void expand() {
         if (!expanded) {
             expanded = true;
-            // No elevation or opaque border; alpha never falls below 10% opacity.
+            // No elevation or opaque border; alpha never falls below 20% opacity.
             panel.setBackground(panelBackground(true));
             panel.setElevation(0f);
             startRam();
@@ -319,7 +334,7 @@ public final class AssistActivity extends Activity {
         request = null;
         busy = false;
         expanded = false;
-        main.removeCallbacks(ramTick);
+        startRam();
         panel.setBackground(panelBackground(false));
         panel.setElevation(dp(12));
         // Reset only the visual panel. Completed turns remain in the process-local
@@ -337,14 +352,17 @@ public final class AssistActivity extends Activity {
         setPanelHeight(collapsedHeight());
         root.requestFocus();
         // subtle entrance, independent of panel expansion
-        panel.setAlpha(0f); panel.setTranslationY(dp(9));
-        panel.animate().alpha(1f).translationY(0f).setDuration(180)
+        panel.animate().cancel();
+        panel.setAlpha(0f); panel.setTranslationY(dp(12));
+        panel.animate().alpha(1f).translationY(0f).setDuration(300)
                 .setInterpolator(new DecelerateInterpolator()).start();
     }
 
     private void controls() {
-        send.setText(busy ? "■" : "↑");
-        send.setContentDescription(busy ? "Detener respuesta" : "Enviar");
+        AppSearch.Entry target=appComposer==null?null:appComposer.target();
+        boolean matches=appComposer!=null&&appComposer.hasMatches();
+        send.setText(busy?"■":target!=null?"↗":matches?"…":"↑");
+        send.setContentDescription((busy?"Detener respuesta":target!=null?"Abrir "+target.label:matches?"Elegir aplicación":"Enviar")+"; mantené pulsado para ventana flotante");
         send.setBackground(rounded(busy ? palette.stop : palette.enter, 16, 0));
         send.setTextColor(busy?palette.stopText:palette.buttonText);
         input.setEnabled(!busy);
@@ -357,6 +375,18 @@ public final class AssistActivity extends Activity {
         input.clearFocus();
     }
 
+    private void openFloatingFromComposer(){
+        if(busy){android.widget.Toast.makeText(this,"Esperá a que termine la respuesta.",android.widget.Toast.LENGTH_SHORT).show();return;}
+        AppSearch.Entry target=appComposer==null?null:appComposer.target();
+        if(target!=null){appComposer.launchFloating(target);return;}
+        if(appComposer!=null&&appComposer.hasMatches()){appComposer.choose(true,true);return;}
+        String draft=input.getText().toString();
+        if(appComposer!=null&&appComposer.isLoading()&&!draft.trim().isEmpty()&&!AppSearch.forceChat(draft)){
+            android.widget.Toast.makeText(this,"Buscando aplicaciones…",android.widget.Toast.LENGTH_SHORT).show();return;
+        }
+        hideKeyboard();WindowMode.open(this,draft);dismiss();
+    }
+
     private void submit() {
         if (destroyed) return;
         if (busy) {
@@ -364,19 +394,34 @@ public final class AssistActivity extends Activity {
             state.setText("Deteniendo…");
             return;
         }
-        String prompt = input.getText().toString().replace("\u0000", "").trim();
-        if (prompt.isEmpty()) return;
+        String draftText=input.getText().toString().replace("\u0000","").trim();
+        if(draftText.isEmpty())return;
+        if(appComposer!=null){
+            AppSearch.Entry app=appComposer.target();
+            if(app!=null){
+                if(appComposer.launch(app)){input.setText("");dismiss();}
+                else android.widget.Toast.makeText(this,"No se pudo abrir "+app.label,android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if(appComposer.hasMatches()){appComposer.choose(true);return;}
+            if(appComposer.isLoading()&&!AppSearch.forceChat(draftText)){
+                android.widget.Toast.makeText(this,"Buscando aplicaciones… Volvé a enviar.",android.widget.Toast.LENGTH_SHORT).show();return;
+            }
+        }
+        String prompt=AppSearch.chatText(draftText);
+        if(prompt.isEmpty())return;
         input.setText("");
         hideKeyboard();
         root.requestFocus();
         expand();
         responseScroll.scrollTo(0, 0);
+        responseScroll.followLatest();
         openApp.setVisibility(View.GONE);
         response.setText("Preparando respuesta…");
         response.setTextColor(overlayText);
         state.setTextColor(overlayStatus);
         state.setText("Local GGUF · Procesando");
-        File file = new ModelStore(this).get(prefs.getString("selected", ""));
+        File file = ModelSelection.resolve(new ModelStore(this),prefs);
         if (file == null) {
             state.setTextColor(overlayError);
             state.setText("Modelo no seleccionado");
@@ -416,6 +461,7 @@ public final class AssistActivity extends Activity {
                     }
                 });
             });
+            if(result.failure==null&&result.code>=0&&!result.raw.trim().isEmpty())ModelSelection.markUsed(prefs,file);
             final String completed=ResponsePolicy.decorate(greeting,result.raw);
             final String error=result.failure;
             final int code=result.code;
@@ -459,17 +505,16 @@ public final class AssistActivity extends Activity {
     }
 
     private void autoScroll() {
-        responseScroll.postDelayed(() -> {
-            if (!destroyed) responseScroll.scrollTo(0, Math.max(0, response.getHeight()-responseScroll.getHeight()));
-        }, 32);
+        if(!destroyed&&responseScroll!=null)responseScroll.requestTail();
     }
 
     @Override protected void onResume() {
-        super.onResume(); startRam();
+        super.onResume(); if(blur!=null)blur.start(); LocalGgufApplication.refreshPower(this); resumed=true;if(appComposer!=null)appComposer.resume();startRam();
     }
 
     @Override protected void onPause() {
-        main.removeCallbacks(ramTick); super.onPause();
+        if(blur!=null)blur.stop();
+        resumed=false;if(appComposer!=null)appComposer.pause();main.removeCallbacks(ramTick); super.onPause();
     }
 
     @Override public void onConfigurationChanged(Configuration c) {
@@ -489,6 +534,9 @@ public final class AssistActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true; epoch++;
+        if(blur!=null)blur.stop();
+        if(panel!=null)panel.animate().cancel();
+        if(appComposer!=null)appComposer.close();
         if (request != null) request.cancel();
         if (resize != null) resize.cancel();
         main.removeCallbacksAndMessages(null);

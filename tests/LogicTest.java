@@ -42,7 +42,7 @@ public final class LogicTest {
             check(UiPalette.contrast(p.modelText,p.modelBubble)>=4.5,"Contraste respuesta "+p.name);
             check(UiPalette.contrast(p.userText,p.userBubble)>=4.5,"Contraste mensaje "+p.name);
             int[] gradient=p.floatingGradient();
-            check((gradient[0]>>>24)==26,"Arriba 90% transparente "+p.name);
+            check((gradient[0]>>>24)==51,"Arriba 80% transparente "+p.name);
             check((gradient[gradient.length-1]>>>24)==255,"Abajo sólido "+p.name);
             check(gradient[gradient.length-1]==p.background,"Tono de la base "+p.name);
             for(int i=1;i<gradient.length;i++)check((gradient[i]>>>24)>(gradient[i-1]>>>24),"Alpha ascendente");
@@ -118,6 +118,6 @@ public final class LogicTest {
         check(session.size()==0 && session.greetedDate().isEmpty(),"Nuevo chat");
         session.append("Hola","Hola",null); session.selectModel("otro.gguf");
         check(session.size()==0,"Cambio de modelo separa sesión");
-        System.out.println("PASS: cabecera GGUF, UTF-8, paletas/degradado 90%, RAM, contexto, política térmica/energía, festividades y sesiones.");
+        System.out.println("PASS: cabecera GGUF, UTF-8, paletas/degradado 80%, RAM, contexto, política térmica/energía, festividades y sesiones.");
     }
 }

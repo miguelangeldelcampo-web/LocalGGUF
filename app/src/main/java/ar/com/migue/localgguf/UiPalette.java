@@ -88,8 +88,24 @@ final class UiPalette {
         if (contrast(preferred,surface)>=4.5) return preferred;
         return dark(surface)?WHITE:BLACK;
     }
+    /** Minimum requested opacity that still keeps text legible over arbitrary wallpaper. */
+    static int readableAlpha(int surface,int desired,int... foregrounds){
+        for(int a=Math.max(26,Math.min(255,desired));a<=255;a++){
+            int darkBase=blend(surface,BLACK,(255-a)/255.0);
+            int lightBase=blend(surface,WHITE,(255-a)/255.0);
+            boolean readable=true;
+            for(int fg:foregrounds){
+                if(contrast(fg,darkBase)<4.5 || contrast(fg,lightBase)<4.5 ||
+                        (luminance(fg)>luminance(darkBase)&&luminance(fg)<luminance(lightBase))){
+                    readable=false;break;
+                }
+            }
+            if(readable)return alpha(surface,a);
+        }
+        return opaque(surface);
+    }
     int[] floatingGradient() {
-        // TOP_BOTTOM: 90% transparent (alpha 26/255) to fully opaque.
-        return new int[] {alpha(background,26),alpha(background,129),alpha(background,222),alpha(background,255)};
+        // TOP_BOTTOM: 80% transparent (alpha 51/255) to fully opaque.
+        return new int[] {alpha(background,51),alpha(background,129),alpha(background,222),alpha(background,255)};
     }
 }

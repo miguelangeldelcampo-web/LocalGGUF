@@ -19,17 +19,26 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-public final class MainActivity extends Activity {
-    private static final int PICK_MODEL = 10;
+public class MainActivity extends Activity {
+    private static final int PICK_MODEL = 10, PICK_HOME = 11, PICK_TEAR_IMAGE=76;
     private UiPalette palette = UiPalette.get(UiPalette.DEFAULT_ID);
     private int BG, CARD, BORDER, TEXT, MUTED, ACCENT, ERROR;
-    private TextView ramText, ramDetail;
-    private ProgressBar ramGauge;
+    private TextView ramDetail, resourceChip;
+    private AppComposer appComposer;
+    private boolean resumed, started, homeMode;
+    private WidgetShelf widgets;
+    private TearLayout tear;
+    private static final ExecutorService IMAGE_WORKER=Executors.newSingleThreadExecutor();
+    private boolean importingTear;
+    private NotificationTicker ticker;
+    private LinearLayout frequentRow;
+    private FrameLayout shortcutSlot;
     private boolean statusError;
     private final Runnable ramTick = new Runnable() {
         @Override public void run() {
-            if (destroyed || ramText == null) return;
+            if (destroyed || resourceChip == null) return;
             updateRam();
             ui.postDelayed(this, 2000);
         }
@@ -42,11 +51,11 @@ public final class MainActivity extends Activity {
     private ModelStore store;
     private ChatSettings settings;
     private File selected;
-    private boolean loaded, busy, generating, destroyed;
+    private boolean modelSelected, busy, generating, destroyed;
     private ModelRuntime.Request activeRequest;
-    private TextView modelName, modelMeta, status, send, importButton, manageButton, newButton, settingsButton;
+    private TextView status, send, settingsButton;
     private ProgressBar progress;
-    private ScrollView scroll;
+    private TailScrollView scroll;
     private LinearLayout chat;
     private EditText input;
 
@@ -67,12 +76,26 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        homeMode=isHomeIntent(getIntent());
         applyPalette(UiPalette.get(settings.palette));
         buildUi();
-        File last = store.get(prefs.getString("selected", ""));
+        File last = ModelSelection.resolve(store,prefs);
         if (last != null) activate(last);
-        else setStatus("Importá un archivo GGUF para empezar", false);
+        else setStatus("", false);
+        if(isWindow())acceptDraft(getIntent());
+        showHomeContent();
     }
+
+    protected boolean isWindow(){return false;}
+    protected String currentDraft(){return input==null?"":input.getText().toString();}
+    private void acceptDraft(Intent intent){
+        if(intent==null||input==null||generating||!intent.hasExtra(WindowMode.DRAFT))return;
+        String draft=intent.getStringExtra(WindowMode.DRAFT);
+        if(draft!=null&&!draft.isEmpty()){input.setText(draft);input.setSelection(input.length());}
+    }
+    protected boolean hasCustomDragHandle(){return false;}
+    protected void configureWindowHeader(View handle){}
+    private void showHomeContent(){if(scroll!=null)scroll.followLatest();}
 
     private boolean isAssist(Intent i) {
         return i != null && Intent.ACTION_ASSIST.equals(i.getAction());
@@ -89,9 +112,48 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (isAssist(intent)) {
             launchFloatingAssistant();
-        } else setIntent(new Intent(this, MainActivity.class));
+        } else {
+            homeMode=isHomeIntent(intent);
+            if(isWindow())acceptDraft(intent);
+            setIntent(new Intent(this, getClass()).setAction(Intent.ACTION_MAIN)
+                    .addCategory(homeMode?Intent.CATEGORY_HOME:Intent.CATEGORY_LAUNCHER));
+            if(homeMode&&!generating)showHomeContent();
+        }
     }
 
+    private boolean isHomeIntent(Intent i) {
+        return i!=null && i.hasCategory(Intent.CATEGORY_HOME);
+    }
+    private boolean isDefaultHome() {
+        try {
+            if(Build.VERSION.SDK_INT>=29) {
+                RoleManager rm=getSystemService(RoleManager.class);
+                if(rm!=null&&rm.isRoleAvailable(RoleManager.ROLE_HOME))return rm.isRoleHeld(RoleManager.ROLE_HOME);
+            }
+            android.content.pm.ResolveInfo ri=getPackageManager().resolveActivity(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            return ri!=null&&ri.activityInfo!=null&&getPackageName().equals(ri.activityInfo.packageName);
+        }catch(RuntimeException ex){return false;}
+    }
+    private void chooseDefaultHome(){
+        if(Build.VERSION.SDK_INT>=29&&!isDefaultHome()){
+            try{
+                RoleManager rm=getSystemService(RoleManager.class);
+                if(rm!=null&&rm.isRoleAvailable(RoleManager.ROLE_HOME)){
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_HOME),PICK_HOME);
+                    return;
+                }
+            }catch(RuntimeException ignored){}
+        }
+        for(String action:new String[]{Settings.ACTION_HOME_SETTINGS,Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,Settings.ACTION_SETTINGS}){
+            try{startActivity(new Intent(action));return;}
+            catch(ActivityNotFoundException|SecurityException ignored){}
+        }
+        RoundedMenus.builder(this,palette).setTitle("Launcher de Android")
+                .setMessage("Abrí Ajustes > Aplicaciones predeterminadas > Aplicación de inicio y elegí Local GGUF.")
+                .setPositiveButton("Cerrar",null).show();
+    }
     private String assistantStatus() {
         if (Build.VERSION.SDK_INT >= 29) {
             try {
@@ -115,13 +177,13 @@ public final class MainActivity extends Activity {
             try { startActivity(new Intent(action)); return; }
             catch (ActivityNotFoundException | SecurityException ignored) { }
         }
-        new AlertDialog.Builder(this).setTitle("Asistente de Android")
+        RoundedMenus.builder(this,palette).setTitle("Asistente de Android")
                 .setMessage("Abrí Ajustes > Aplicaciones > Aplicaciones predeterminadas > Asistente digital y seleccioná Local GGUF.")
                 .setPositiveButton("Cerrar", null).show();
     }
 
     private void showAssistantSettings() {
-        new AlertDialog.Builder(this).setTitle("Asistente de Android")
+        RoundedMenus.builder(this,palette).setTitle("Asistente de Android")
                 .setMessage(assistantStatus() + "\n\nRuta habitual: Ajustes > Aplicaciones > Aplicaciones predeterminadas > Asistente digital. "
                     + "Luego invocalo con el gesto o botón de asistencia de tu teléfono. Aparecerá un campo de texto flotante que se expande al enviar. Si actualizaste desde 0.2.0, volvé a elegir Local GGUF como asistente. No accede al contenido de otras aplicaciones.")
                 .setPositiveButton("Abrir configuración", (d,w) -> openAssistantSettings())
@@ -132,64 +194,56 @@ public final class MainActivity extends Activity {
     private String version() {
         try {
             String value = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return value == null ? "0.6.1" : value;
-        } catch (Exception ignored) { return "0.6.1"; }
+            return value == null ? "0.17.1" : value;
+        } catch (Exception ignored) { return "0.17.1"; }
     }
 
     private void applyPalette(UiPalette chosen) {
         palette=chosen; BG=chosen.background; CARD=chosen.card; BORDER=chosen.border;
         TEXT=chosen.text; MUTED=chosen.muted; ACCENT=chosen.enter; ERROR=chosen.error;
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
+        if(!isWindow())getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        getWindow().setStatusBarColor(UiPalette.readableAlpha(BG,220,TEXT));
+        getWindow().setNavigationBarColor(UiPalette.readableAlpha(BG,220,TEXT));
         int flags=getWindow().getDecorView().getSystemUiVisibility();
         int light=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         getWindow().getDecorView().setSystemUiVisibility(UiPalette.dark(BG)?flags&~light:flags|light);
     }
 
     private void applyPaletteToExistingChat() {
-        String name=modelName.getText().toString(), meta=modelMeta.getText().toString(),
-                state=status.getText().toString(), draft=input.getText().toString();
+        String state=status.getText().toString(), draft=input.getText().toString();
         boolean error=statusError;
         applyPalette(UiPalette.get(settings.palette));
         buildUi();
-        modelName.setText(name); modelMeta.setText(meta);
         input.setText(draft); input.setSelection(draft.length());
         setStatus(state,error); updateRam();
     }
 
     private void updateRam() {
-        if (ramText == null) return;
-        try {
-            ActivityManager manager = (ActivityManager)getSystemService(ACTIVITY_SERVICE);
-            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-            manager.getMemoryInfo(info);
-            RamSnapshot m = new RamSnapshot(info.totalMem,info.availMem,info.lowMemory);
-            if (m.total <= 0L) {
-                ramText.setText("RAM · No disponible");
-                if (ramDetail != null) ramDetail.setText("No se pudo consultar la memoria.");
-                ramGauge.setProgress(0);
-                return;
-            }
-            String used=ModelStore.prettySize(m.used), free=ModelStore.prettySize(m.available);
-            ramText.setText("RAM  "+m.percent()+"%  ·  Usada "+used+"  ·  Libre/disp. "+free);
-            ramText.setContentDescription("RAM utilizada estimada "+used+", memoria disponible "+free);
-            ramGauge.setProgress(m.percent());
-            ramGauge.setProgressTintList(ColorStateList.valueOf(m.low ? palette.stop : palette.title));
-            if (ramDetail != null) {
-                ramDetail.setText("RAM total: "+ModelStore.prettySize(m.total)
-                        +"\nRAM usada (estimada): "+used+" ("+m.percent()+"%)"
-                        +"\nRAM disponible: "+free+(m.low?"\nAndroid indica memoria baja.":""));
-            }
-        } catch (RuntimeException ex) {
-            ramText.setText("RAM · No disponible");
-            if (ramDetail != null) ramDetail.setText("No se pudo consultar la memoria.");
-        }
+        if(resourceChip==null)return;
+        ResourceMeter.Reading reading=ResourceMeter.read(this);
+        ResourceMeter.show(resourceChip,reading);
+        if(ramDetail==null)return;
+        RamSnapshot m=reading.ram;
+        if(m.total<=0){ramDetail.setText("RAM no disponible");return;}
+        ramDetail.setText("RAM total: "+ModelStore.prettySize(m.total)
+                +"\nRAM usada (estimada): "+ModelStore.prettySize(m.used)+" ("+m.percent()+"%)"
+                +"\nRAM disponible: "+ModelStore.prettySize(m.available)
+                +"\nModelo en RAM: "+(reading.modelLoaded?"Cargado (M)":"Descargado (M—)")
+                +"\n"+ModelRuntime.memoryStatus()
+                +"\nTemperatura de batería: "+ResourceMeter.temperature(reading.batteryTenths)
+                +"\nAlmacenamiento interno libre: "+ResourceMeter.size(reading.diskAvailable)
+                +(m.low?"\nAndroid indica memoria baja.":""));
     }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private GradientDrawable shape(int fill, int radius, int stroke) {
         GradientDrawable d = new GradientDrawable();
-        d.setColor(fill); d.setCornerRadius(dp(radius));
+        int translucent;
+        if(fill==CARD)translucent=UiPalette.readableAlpha(fill,210,palette.cardText,palette.cardMuted);
+        else if(fill==BG)translucent=UiPalette.readableAlpha(fill,190,TEXT,MUTED,palette.title,ERROR);
+        else translucent=UiPalette.readableAlpha(fill,214,fill==palette.enter?palette.buttonText:UiPalette.legible(palette.sourceText,fill));
+        d.setColor(translucent); d.setCornerRadius(dp(radius));
         if (stroke != 0) d.setStroke(dp(1), stroke);
         return d;
     }
@@ -221,69 +275,95 @@ public final class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(1, dp(amount)) : new LinearLayout.LayoutParams(dp(amount), 1));
     }
     private void buildUi() {
-        LinearLayout root = vertical(); root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(10), dp(16), dp(10));
-        setContentView(root);
-        LinearLayout heading = horizontal();
-        LinearLayout titles = vertical();
-        titles.addView(text("Local GGUF", 26, TEXT, true));
-        titles.addView(text("IA local · Sin conexión · v"+version(), 12, palette.title, false));
-        heading.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
-        settingsButton = button("Ajustes", false, this::showSettings);
-        heading.addView(settingsButton, new LinearLayout.LayoutParams(-2, -2));
-        root.addView(heading); addSpace(root, 14);
-
-        LinearLayout modelCard = vertical();
-        modelCard.setBackground(shape(CARD, 18, BORDER));
-        modelCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        modelName = text("Ningún modelo cargado", 16, palette.cardText, true);
-        modelName.setMaxLines(2); modelName.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        modelMeta = text("Importá un modelo de conversación GGUF", 12, palette.cardMuted, false);
-        modelCard.addView(modelName); addSpace(modelCard, 4); modelCard.addView(modelMeta);
-        addSpace(modelCard, 10);
-        LinearLayout modelButtons = horizontal();
-        importButton = button("Importar GGUF", true, this::pickModel);
-        manageButton = button("Modelos", false, this::showModels);
-        modelButtons.addView(importButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        addSpace(modelButtons, 8); modelButtons.addView(manageButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        modelCard.addView(modelButtons); root.addView(modelCard); addSpace(root, 8);
-
-        // Compact live device RAM, kept outside the scrolling transcript.
-        ramText = text("RAM · Consultando…", 11, TEXT, false);
-        ramText.setMaxLines(2);
-        root.addView(ramText,new LinearLayout.LayoutParams(-1,-2));
-        ramGauge = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        ramGauge.setMax(100); ramGauge.setIndeterminate(false);
-        ramGauge.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        ramGauge.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
-        root.addView(ramGauge,new LinearLayout.LayoutParams(-1,dp(4)));
-        addSpace(root, 5);
-
-        LinearLayout stateRow = horizontal();
-        status = text("", 12, MUTED, false); status.setMaxLines(3);
-        stateRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
-        newButton = button("Nuevo chat", false, this::clearChat);
-        stateRow.addView(newButton);
-        root.addView(stateRow);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true); progress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT)); progress.setVisibility(View.GONE);
-        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(4)));
-
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(false); scroll.setClipToPadding(false); scroll.setVerticalScrollBarEnabled(false);
-        chat = vertical(); chat.setPadding(0, dp(10), 0, dp(12));
-        scroll.addView(chat, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        if(tear!=null){tear.reset();tear=null;}
+        if(appComposer!=null){appComposer.close();appComposer=null;}
+        if(widgets!=null){widgets.close();widgets=null;}
+        if(ticker!=null){ticker.close();ticker=null;}
+        shortcutSlot=null;frequentRow=null;
+        GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,palette.floatingGradient());
+        if(isWindow())gradient.setCornerRadius(dp(22));
+        // Single minimal header: ticker occupies the former title slot.
+        LinearLayout heading=horizontal();
+        FrameLayout leading=new FrameLayout(this);
+        leading.setMinimumHeight(dp(48));
+        if(!isWindow()){
+            ticker=new NotificationTicker(this,palette);
+            leading.addView(ticker,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER_VERTICAL));
+        }else if(hasCustomDragHandle()){
+            // Keep the fallback floating window draggable without showing a title.
+            View grip=new View(this);
+            GradientDrawable handle=new GradientDrawable();
+            handle.setCornerRadius(dp(3));
+            handle.setColor(UiPalette.alpha(TEXT,180));
+            grip.setBackground(handle);
+            leading.addView(grip,new FrameLayout.LayoutParams(dp(38),dp(4),Gravity.CENTER));
+            configureWindowHeader(leading);
+        }
+        heading.addView(leading,new LinearLayout.LayoutParams(0,-2,1f));
+        if(isWindow()){
+            TextView close=button("×",false,this::finish);
+            close.setContentDescription("Cerrar ventana");
+            close.setTextSize(22);close.setPadding(0,0,0,0);
+            heading.addView(close,new LinearLayout.LayoutParams(dp(44),dp(44)));
+            addSpace(heading,3);
+        }
+        // A borderless vertical ellipsis has a discreet visual footprint but
+        // retains an accessible 48 dp touch target and subtle press feedback.
+        settingsButton=text("⋮",26,TEXT,true);
+        settingsButton.setGravity(Gravity.CENTER);
+        settingsButton.setIncludeFontPadding(false);
+        settingsButton.setPadding(0,0,0,0);
+        settingsButton.setShadowLayer(dp(2),0,dp(.5f),UiPalette.dark(BG)?Color.BLACK:Color.WHITE);
+        GradientDrawable touchMask=new GradientDrawable();
+        touchMask.setColor(Color.WHITE);touchMask.setCornerRadius(dp(24));
+        settingsButton.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(UiPalette.alpha(TEXT,38)),null,touchMask));
+        settingsButton.setClickable(true);settingsButton.setFocusable(true);
+        settingsButton.setContentDescription("Ajustes y herramientas");
+        settingsButton.setOnClickListener(v->showQuickMenu());
+        if(!isWindow()){
+            settingsButton.setOnLongClickListener(v->{WindowMode.open(this,currentDraft());return true;});
+            settingsButton.setContentDescription("Ajustes y herramientas; mantené pulsado para abrir una ventana de chat");
+        }
+        heading.addView(settingsButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout replyPane=vertical();
+        scroll=new TailScrollView(this);
+        scroll.setFillViewport(false);scroll.setVerticalScrollBarEnabled(true);
+        chat=vertical();chat.setPadding(0,dp(6),0,dp(5));
+        scroll.addView(chat,new ScrollView.LayoutParams(-1,-2));
+        replyPane.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
+        if(!isWindow()){
+            widgets=new WidgetShelf(this,palette);
+            if(started)widgets.start();
+        }
+        status=text("",12,TEXT,false);status.setMaxLines(3);status.setVisibility(View.GONE);
+        status.setShadowLayer(dp(2),0,dp(.5f),UiPalette.dark(BG)?Color.BLACK:Color.WHITE);
+        progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);progress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        progress.setVisibility(View.GONE);
+        replyPane.addView(status,new LinearLayout.LayoutParams(-1,-2));
+        replyPane.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));
         renderHistory();
 
+        LinearLayout footer=vertical();
+        // Readings sit just above the prompt, independent of the model.
+        resourceChip=text("",11,palette.cardText,true);
+        resourceChip.setGravity(Gravity.CENTER);resourceChip.setPadding(dp(10),dp(4),dp(10),dp(4));
+        resourceChip.setMaxLines(2);resourceChip.setBackground(shape(CARD,13,BORDER));
+        LinearLayout.LayoutParams resourceLp=new LinearLayout.LayoutParams(-2,-2);
+        resourceLp.gravity=Gravity.END;resourceLp.bottomMargin=dp(3);footer.addView(resourceChip,resourceLp);
+        shortcutSlot=new FrameLayout(this);
+        if(!isWindow()){
+            frequentRow=horizontal();
+            shortcutSlot.addView(frequentRow,new FrameLayout.LayoutParams(-1,-1));
+        }
         LinearLayout composer = horizontal();
         composer.setBackground(shape(CARD, 18, BORDER)); composer.setPadding(dp(8), dp(5), dp(5), dp(5));
         input = new EditText(this);
         input.setTextColor(palette.cardText); input.setHintTextColor(palette.cardMuted); input.setTextSize(16);
-        input.setHint("Escribí un mensaje…"); input.setBackgroundColor(Color.TRANSPARENT);
+        input.setHint("App o mensaje…"); input.setBackgroundColor(Color.TRANSPARENT);
         input.setPadding(dp(8), dp(8), dp(8), dp(8)); input.setMinHeight(dp(48));
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE |
-                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
         input.setOnEditorActionListener((v, action, event) -> {
             if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
@@ -292,29 +372,193 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
-        input.setMaxLines(4); input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16000)});
+        input.setHorizontallyScrolling(false); input.setMaxLines(4); input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16000)});
+        input.setOnKeyListener((v,key,event)->{
+            if((key!=KeyEvent.KEYCODE_ENTER&&key!=KeyEvent.KEYCODE_NUMPAD_ENTER)||event.isShiftPressed()) return false;
+            if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0)sendOrStop();
+            return true;
+        });
+        TextView appsButton=button("⋯",false,()->{if(!generating&&appComposer!=null)appComposer.choose(false);});
+        appsButton.setContentDescription("Ver aplicaciones instaladas");appsButton.setTextSize(22);appsButton.setMinWidth(dp(44));appsButton.setPadding(dp(7),0,dp(7),0);
+        composer.addView(appsButton,new LinearLayout.LayoutParams(-2,-2));
         composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
-        send = button("Enviar", true, this::sendOrStop);
-        composer.addView(send, new LinearLayout.LayoutParams(-2, -2)); root.addView(composer);
+        send = button("↑", true, this::sendOrStop);
+        send.setTextSize(23);send.setPadding(0,0,0,0);
+        send.setMinWidth(dp(48));
+        send.setOnLongClickListener(v->{openFloatingFromComposer();return true;});
+        composer.addView(send, new LinearLayout.LayoutParams(-2, -2));
+        appComposer=new AppComposer(this,input,palette,this::updateComposerControls);
+        appComposer.setFloatingOpened(()->{
+            if(!generating){input.setText("");hideComposerKeyboard();setStatus("",false);}
+        });
+        if(frequentRow!=null)appComposer.setRankingChanged(this::showFrequent);
+        shortcutSlot.addView(appComposer.view(),new FrameLayout.LayoutParams(-1,-1));
+        footer.addView(shortcutSlot,new LinearLayout.LayoutParams(-1,dp(40)));
+        footer.addView(composer);
+        PinnedLayout root=new PinnedLayout(this,heading,replyPane,widgets,footer);
+        root.setBackground(gradient);
+        root.setPadding(dp(12),dp(8),dp(12),dp(8));
+        if(isWindow())setContentView(root);
+        else {
+            tear=new TearLayout(this,root,replyPane,heading,footer,BG);
+            setContentView(tear);
+        }
+        root.setFocusableInTouchMode(true);root.requestFocus();
+        syncShortcuts();
+        if(resumed){appComposer.resume();if(ticker!=null)ticker.resume();}
         updateControls(); updateRam();
+    }
+
+    private void showFrequent(){
+        if(frequentRow==null)return;
+        frequentRow.removeAllViews();
+        AppUsage.Ranking ranking=appComposer==null?new AppUsage.Ranking(Collections.emptyList(),false):appComposer.ranking();
+        for(AppSearch.Entry e:ranking.apps){
+            TextView name=text(e.label,13,palette.cardText,true);
+            name.setGravity(Gravity.CENTER);name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            name.setPadding(dp(8),0,dp(8),0);
+            name.setBackground(shape(CARD,18,BORDER));
+            name.setContentDescription("Abrir "+e.label+"; mantené pulsado para ventana flotante; deslizá a la izquierda para propiedades");
+            name.setClickable(true);name.setFocusable(true);
+            name.setOnClickListener(v->{if(appComposer!=null&&appComposer.launch(e)){if(!generating){input.setText("");hideComposerKeyboard();setStatus("",false);}}else setStatus("No se pudo abrir "+e.label,true);});
+            name.setOnLongClickListener(v->{if(appComposer!=null)appComposer.launchFloating(e);return true;});
+            AppPropertySwipe.bindView(name,()->{if(appComposer!=null)appComposer.openProperties(e);},false);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(34),1f);
+            lp.leftMargin=dp(2);lp.rightMargin=dp(2);frequentRow.addView(name,lp);
+        }
+        syncShortcuts();
+    }
+    private void syncShortcuts(){
+        if(shortcutSlot==null)return;
+        boolean matches=appComposer!=null&&appComposer.visible();
+        boolean frequent=frequentRow!=null&&frequentRow.getChildCount()>0;
+        if(frequentRow!=null)frequentRow.setVisibility(!matches&&frequent?View.VISIBLE:View.GONE);
+        shortcutSlot.setVisibility(matches||frequent?View.VISIBLE:View.GONE);
+    }
+    private void showUsageSettings(){
+        RoundedMenus.builder(this,palette).setTitle("Aplicaciones más usadas")
+                .setMessage("Android puede conceder a Local GGUF acceso a estadísticas de uso. Se utiliza localmente para ordenar las apps por tiempo en primer plano durante los últimos siete días. Sin permiso, se cuentan solo las aperturas desde Local GGUF. No se envían datos al modelo ni a Internet.")
+                .setPositiveButton("Abrir ajustes",(d,w)->AppUsage.openSettings(this)).setNegativeButton("Cancelar",null).show();
     }
 
     private void post(Runnable action) { ui.post(() -> { if (!destroyed) action.run(); }); }
     private void setStatus(String value, boolean error) {
-        statusError=error; status.setText(value); status.setTextColor(error ? ERROR : MUTED);
+        statusError=error; status.setText(value); status.setTextColor(error ? ERROR : TEXT);
+        status.setVisibility(value.isEmpty()?View.GONE:View.VISIBLE);
     }
     private void enabled(TextView v, boolean value) { v.setEnabled(value); v.setAlpha(value ? 1f : .45f); }
     private void updateControls() {
-        enabled(importButton, !busy); enabled(manageButton, !busy); enabled(settingsButton, !busy);
-        enabled(newButton, !busy && !messages.isEmpty());
-        enabled(send, generating || (loaded && !busy));
-        send.setText(generating ? "Detener" : "Enviar");
-        send.setBackground(shape(generating ? palette.stop : ACCENT, 14, 0));
-        send.setTextColor(generating ? palette.stopText : palette.buttonText);
-        input.setEnabled(loaded && !busy);
+        enabled(settingsButton,!busy);
+        updateComposerControls();
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
+    private void updateComposerControls(){
+        if(send==null||input==null)return;
+        AppSearch.Entry app=appComposer==null?null:appComposer.target();
+        boolean matches=appComposer!=null&&appComposer.hasMatches();
+        enabled(send,true);
+        send.setText(generating?"■":app!=null?"↗":matches?"…":"↑");
+        send.setContentDescription((generating?"Detener":app!=null?"Abrir "+app.label:matches?"Elegir aplicación":"Enviar mensaje")+"; mantené pulsado para ventana flotante");
+        send.setBackground(shape(generating ? palette.stop : ACCENT, 14, 0));
+        send.setTextColor(generating ? palette.stopText : palette.buttonText);
+        input.setEnabled(!generating);
+        syncShortcuts();
+    }
+    private void hideComposerKeyboard(){
+        ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(),0);
+        input.clearFocus();
+    }
 
+    private void openFloatingFromComposer(){
+        if(generating){Toast.makeText(this,"Esperá a que termine la respuesta.",Toast.LENGTH_SHORT).show();return;}
+        AppSearch.Entry target=appComposer==null?null:appComposer.target();
+        if(target!=null){appComposer.launchFloating(target);return;}
+        if(appComposer!=null&&appComposer.hasMatches()){appComposer.choose(true,true);return;}
+        if(appComposer!=null&&appComposer.isLoading()&&!currentDraft().trim().isEmpty()&&!AppSearch.forceChat(currentDraft())){
+            Toast.makeText(this,"Buscando aplicaciones…",Toast.LENGTH_SHORT).show();return;
+        }
+        if(!isWindow()){hideComposerKeyboard();WindowMode.open(this,currentDraft());}
+        else Toast.makeText(this,"Ya estás en una ventana.",Toast.LENGTH_SHORT).show();
+    }
+
+    private void showQuickMenu(){
+        if(busy)return;
+        ArrayList<String> labels=new ArrayList<>();
+        ArrayList<Runnable> actions=new ArrayList<>();
+        labels.add(selected==null?"Modelos GGUF":"Modelos GGUF · "+selected.getName());actions.add(this::showModels);
+        labels.add("Nuevo chat");actions.add(this::clearChat);
+        if(widgets!=null){labels.add("Widgets");actions.add(widgets::showMenu);}
+        if(!isWindow()){labels.add(NotificationFeed.granted(this)?"Notificaciones":"Notificaciones · Autorizar acceso");actions.add(this::showNotificationSettings);}
+        if(!isWindow()){labels.add("Imagen del rasgado");actions.add(this::showTearSettings);}
+        if(!isWindow()){labels.add("Abrir ventana flotante");actions.add(()->WindowMode.open(this,currentDraft()));}
+        labels.add("Ajustes avanzados");actions.add(this::showSettings);
+        RoundedMenus.builder(this,palette).setTitle("Ajustes")
+                .setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run())
+                .setNegativeButton("Cerrar",null).show();
+    }
+
+    private void showNotificationSettings(){
+        LinearLayout box=vertical();
+        box.setPadding(dp(22),dp(8),dp(22),dp(8));
+        TextView explanation=text("El ticker muestra notificaciones activas sobre los widgets. Requiere autorizar el acceso en Android. Los avisos no se guardan ni se envían al modelo.",14,palette.cardText,false);
+        box.addView(explanation);
+        addSpace(box,12);
+        Switch visible=new Switch(this);
+        visible.setText("Mostrar ticker");visible.setTextColor(palette.cardText);
+        visible.setChecked(NotificationFeed.enabled(this));
+        box.addView(visible,new LinearLayout.LayoutParams(-1,dp(48)));
+        Switch previews=new Switch(this);
+        previews.setText("Mostrar texto de las notificaciones");previews.setTextColor(palette.cardText);
+        previews.setChecked(NotificationFeed.previews(this));
+        box.addView(previews,new LinearLayout.LayoutParams(-1,dp(52)));
+        box.addView(text(NotificationFeed.granted(this)?(NotificationTickerService.isConnected()?"Acceso autorizado y servicio conectado.":"Acceso autorizado; esperando al servicio de Android."):"Acceso todavía no autorizado.",12,palette.cardMuted,false));
+        RoundedMenus.builder(this,palette).setTitle("Notificaciones")
+                .setView(box)
+                .setNegativeButton("Cancelar",null)
+                .setNeutralButton(NotificationFeed.granted(this)?"Gestionar acceso":"Autorizar acceso",(d,w)->{
+                    NotificationFeed.settings(this,visible.isChecked(),previews.isChecked());
+                    NotificationFeed.openAccess(this);
+                })
+                .setPositiveButton("Guardar",(d,w)->{
+                    NotificationFeed.settings(this,visible.isChecked(),previews.isChecked());
+                    if(ticker!=null)ticker.refresh();
+                }).show();
+    }
+
+    private void showTearSettings(){
+        if(isWindow()||importingTear)return;
+        RoundedMenus.builder(this,palette).setTitle("Imagen del rasgado")
+                .setMessage((TearBackdrop.customized(this)?"Imagen personalizada":"Paisaje integrado")+
+                        "\nDeslizá horizontalmente en el área de conversación de la pantalla principal. La abertura sigue tu dedo y se repara al soltarlo en 300 ms.")
+                .setPositiveButton("Cambiar imagen",(d,w)->pickTearImage())
+                .setNeutralButton("Restaurar",(d,w)->{
+                    TearBackdrop.reset(this);
+                    if(tear!=null)tear.invalidateImage();
+                    Toast.makeText(this,"Imagen original restaurada",Toast.LENGTH_SHORT).show();
+                }).setNegativeButton("Cerrar",null).show();
+    }
+    private void pickTearImage(){
+        Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(pick,PICK_TEAR_IMAGE);}
+        catch(ActivityNotFoundException ex){Toast.makeText(this,"No hay selector de imágenes",Toast.LENGTH_SHORT).show();}
+    }
+    private void importTear(Uri uri){
+        if(importingTear)return;importingTear=true;
+        Toast.makeText(this,"Guardando imagen…",Toast.LENGTH_SHORT).show();
+        final android.content.Context context=getApplicationContext();
+        IMAGE_WORKER.execute(()->{
+            try{
+                TearBackdrop.importImage(context,uri);
+                post(()->{importingTear=false;if(tear!=null)tear.invalidateImage();
+                    Toast.makeText(this,"Imagen del rasgado guardada",Toast.LENGTH_SHORT).show();});
+            }catch(Exception ex){
+                android.util.Log.w("LocalGGUF","Error importando fondo del rasgado",ex);
+                post(()->{importingTear=false;Toast.makeText(this,message(ex),Toast.LENGTH_LONG).show();});
+            }
+        });
+    }
     private void pickModel() {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.setType("*/*"); pick.addCategory(Intent.CATEGORY_OPENABLE);
@@ -323,6 +567,12 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==PICK_TEAR_IMAGE){
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null)importTear(data.getData());
+            return;
+        }
+        if(widgets!=null&&widgets.result(request,result,data))return;
+        if(request==PICK_HOME){setStatus(isDefaultHome()?"Local GGUF es tu launcher predeterminado":"Launcher sin cambios",false);return;}
         if (request != PICK_MODEL || result != RESULT_OK || data == null || data.getData() == null || busy) return;
         Uri uri = data.getData();
         busy = true; updateControls(); setStatus("Importando GGUF…", false);
@@ -337,75 +587,60 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Select metadata only: do not load native weights while acting as HOME. */
     private void activate(File file) {
-        if (loaded) saveHistory();
-        selected = file; loaded = false; busy = true; generating = false;
-        loadHistory(); renderHistory();
-        modelName.setText(file.getName()); modelMeta.setText(ModelStore.prettySize(file.length()));
-        setStatus("Cargando modelo en el motor…", false); updateControls();
-        WORKER.execute(() -> {
-            try {
-                String detail = ModelRuntime.ensureLoaded(file);
-                post(() -> {
-                    loaded = true; busy = false;
-                    prefs.edit().putString("selected", file.getName()).apply();
-                    FloatingSession.INSTANCE.selectModel(file.getName());
-                    modelMeta.setText(ModelStore.prettySize(file.length()) + "  ·  " + detail);
-                    setStatus("Modelo listo · CPU local", false); updateControls();
-                });
-            } catch (Exception | LinkageError ex) {
-                android.util.Log.e("LocalGGUF", "Error cargando modelo", ex);
-                post(() -> { loaded = false; busy = false; prefs.edit().remove("selected").apply();
-                    setStatus(message(ex), true); updateControls(); });
-            }
-        });
+        if(modelSelected&&selected!=null){saveHistory();if(!selected.equals(file))ModelRuntime.releaseWhenIdle();}
+        selected=file;modelSelected=true;busy=false;generating=false;
+        prefs.edit().putString("selected",file.getName()).apply();
+        FloatingSession.INSTANCE.selectModel(file.getName());
+        loadHistory();scroll.followLatest();renderHistory();
+        setStatus("",false);updateControls();
     }
 
     private void showModels() {
         File[] files = store.list();
         if (files.length == 0) {
-            new AlertDialog.Builder(this).setTitle("Modelos locales").setMessage("Todavía no hay archivos importados.")
+            RoundedMenus.builder(this,palette).setTitle("Modelos locales").setMessage("Todavía no hay archivos importados.")
                     .setPositiveButton("Importar", (d,w) -> pickModel()).setNegativeButton("Cerrar", null).show();
             return;
         }
         String[] labels = new String[files.length];
         for (int i=0; i<files.length; i++) labels[i] = files[i].getName() + "\n" + ModelStore.prettySize(files[i].length());
-        new AlertDialog.Builder(this).setTitle("Modelos locales")
+        RoundedMenus.builder(this,palette).setTitle("Modelos locales")
                 .setItems(labels, (dialog, which) -> {
                     File file = files[which];
-                    new AlertDialog.Builder(this).setTitle(file.getName()).setItems(new String[]{"Cargar", "Eliminar del dispositivo"},
+                    RoundedMenus.builder(this,palette).setTitle(file.getName()).setItems(new String[]{"Seleccionar", "Eliminar del dispositivo"},
                         (d, action) -> { if (action == 0) activate(file); else confirmDelete(file); }).show();
                 }).setPositiveButton("Importar", (d,w) -> pickModel())
                 .setNegativeButton("Cerrar", null).show();
     }
 
     private void confirmDelete(File file) {
-        new AlertDialog.Builder(this).setTitle("¿Eliminar modelo?")
+        RoundedMenus.builder(this,palette).setTitle("¿Eliminar modelo?")
                 .setMessage("Se eliminará la copia importada y su conversación. El archivo original no se modifica.")
                 .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar", (d,w) -> {
                     boolean active = file.equals(selected);
                     busy = true; updateControls();
                     WORKER.execute(() -> {
                         try {
-                            if (active) ModelRuntime.unloadIf(file);
+                            ModelRuntime.unloadIf(file);
                             boolean ok = file.delete();
                             post(() -> {
                                 busy = false;
-                                if (active) {
-                                    loaded = false; selected = null; messages.clear(); renderHistory();
+                                if (active && ok) {
+                                    modelSelected = false; selected = null; messages.clear(); renderHistory();
                                     prefs.edit().remove("selected").apply();
-                                    modelName.setText("Ningún modelo cargado");
-                                    modelMeta.setText("Importá o seleccioná un modelo");
                                 }
                                 if (ok) {
-                                    prefs.edit().remove(historyKey(file)).remove(holidayKey(file)).apply();
+                                    ModelSelection.forget(prefs,file);
+                                    prefs.edit().remove("chat_"+file.getName()).remove("holiday_"+file.getName()).remove("window_chat_"+file.getName()).remove("window_holiday_"+file.getName()).apply();
                                     FloatingSession.INSTANCE.clearIfModel(file.getName());
                                 }
                                 setStatus(ok ? "Modelo eliminado" : "No se pudo eliminar el archivo.", !ok);
                                 updateControls();
                             });
                         } catch (Throwable e) {
-                            post(() -> { busy = false; if(active) loaded=false; setStatus(message(e), true); updateControls(); });
+                            post(() -> { busy = false; setStatus(message(e), true); updateControls(); });
                         }
                     });
                 }).show();
@@ -417,9 +652,25 @@ public final class MainActivity extends Activity {
             setStatus("Deteniendo generación…", false);
             return;
         }
-        if (busy || !loaded) return;
-        String prompt = input.getText().toString().trim().replace("\u0000", "");
-        if (prompt.isEmpty()) return;
+        String draftText=input.getText().toString().trim().replace("\u0000","");
+        if(draftText.isEmpty())return;
+        if(appComposer!=null) {
+            AppSearch.Entry app=appComposer.target();
+            if(app!=null){
+                if(appComposer.launch(app)){
+                    input.setText("");hideComposerKeyboard();setStatus("",false);
+                }else setStatus("No se pudo abrir "+app.label+". Probá de nuevo.",true);
+                return;
+            }
+            if(appComposer.hasMatches()){appComposer.choose(true);return;}
+            if(appComposer.isLoading()&&!AppSearch.forceChat(draftText)){setStatus("Buscando apps… Volvé a enviar en un instante.",false);return;}
+        }
+        String prompt=AppSearch.chatText(draftText);
+        if(prompt.isEmpty())return;
+        if(busy){setStatus("El modelo todavía se está preparando.",false);return;}
+        File current=ModelSelection.resolve(store,prefs);
+        if(current!=null&&!current.equals(selected))activate(current);
+        if(!modelSelected||selected==null||!selected.isFile()){setStatus("No hay una app coincidente. Importá un modelo GGUF para chatear.",false);return;}
         // Cap persisted history by removing complete old turns.
         while (messages.size() >= HISTORY_LIMIT) { messages.remove(0); messages.remove(0); }
         messages.add(new Message("user", prompt));
@@ -441,6 +692,7 @@ public final class MainActivity extends Activity {
         content[content.length - 1] = device.enrich(settings, prompt, priorQuestion, !greeting.isEmpty()).getBytes(StandardCharsets.UTF_8);
         Message answer = new Message("assistant", "");
         messages.add(answer);
+        scroll.followLatest();
         renderHistory();
         TextView answerView = (TextView) chat.getChildAt(chat.getChildCount()-1).findViewWithTag("body");
         answerView.setText("Preparando respuesta…");
@@ -450,7 +702,7 @@ public final class MainActivity extends Activity {
         final File modelFile = selected;
         activeRequest = request;
         generating = true; busy = true; updateControls();
-        setStatus(policy.level == ResponsePolicy.NORMAL ? "Procesando mensaje…" : policy.label()+" · Procesando", false);
+        setStatus(policy.level == ResponsePolicy.NORMAL ? "Preparando modelo y consulta…" : policy.label()+" · Procesando", false);
         final int ctx=settings.context, max=policy.maxTokens(settings.maxTokens), threads=policy.threads(settings.threads);
         final float temp=settings.temperature; final String tmpl=settings.template;
         WORKER.execute(() -> {
@@ -469,6 +721,7 @@ public final class MainActivity extends Activity {
                     }
                 });
             });
+            if(result.failure==null&&result.code>=0&&!result.raw.trim().isEmpty())ModelSelection.markUsed(prefs,modelFile);
             final String output=ResponsePolicy.decorate(greeting,result.raw);
             final int code=result.code; final String error=result.failure;
             post(() -> {
@@ -492,10 +745,7 @@ public final class MainActivity extends Activity {
                     String msg = "El modelo no produjo texto. Iniciá un chat nuevo y verificá que sea un modelo IT/Instruct y la plantilla Automática.";
                     setStatus(msg, true); showChatNotice(prompt, msg);
                 } else if (code == 4) setStatus("El modelo repitió la respuesta · Probá modo Directo", true);
-                else if (code == 3) setStatus("Listo · Repetición evitada", false);
-                else if (code == 2) setStatus("Listo · Contexto anterior ajustado", false);
-                else if (result.retried) setStatus("Listo · Consulta reformulada",false);
-                else setStatus(policy.level == ResponsePolicy.NORMAL ? "Modelo listo · CPU local" : "Listo · "+policy.label(), false);
+                else setStatus("",false);
             });
         });
     }
@@ -503,12 +753,15 @@ public final class MainActivity extends Activity {
     private TextView addMessageRow(String role, String value, boolean notice) {
         boolean mine = role.equals("user");
         LinearLayout line = vertical();
-        line.setPadding(dp(14), dp(12), dp(14), dp(12));
+        line.setPadding(dp(12),dp(10),dp(12),dp(10));
         // Deliberately separate response contrast from the AMOLED background.
         int surface = mine ? palette.userBubble : palette.modelBubble;
         int bodyColor = mine ? palette.userText : palette.modelText;
-        line.setBackground(shape(surface, 16, UiPalette.blend(surface,bodyColor,.22)));
         int nameColor=UiPalette.legible(notice ? palette.error : palette.accent,surface);
+        GradientDrawable bubble=new GradientDrawable();bubble.setCornerRadius(dp(16));
+        bubble.setColor(UiPalette.readableAlpha(surface,212,bodyColor,nameColor));
+        bubble.setStroke(dp(1),UiPalette.alpha(UiPalette.blend(surface,bodyColor,.22),160));
+        line.setBackground(bubble);
         TextView name = text(mine ? "Vos" : notice ? "Aviso del modelo" : "Modelo", 12, nameColor, true);
         TextView body = text(value.isEmpty() ? "Preparando respuesta…" : value, 16, bodyColor, false);
         body.setTextIsSelectable(true);
@@ -518,7 +771,7 @@ public final class MainActivity extends Activity {
         body.setLineSpacing(dp(3), 1.10f);
         body.setMinHeight(dp(24));
         body.setHorizontallyScrolling(false);
-        line.addView(name, new LinearLayout.LayoutParams(-1,-2)); addSpace(line, 5);
+        if(notice){line.addView(name,new LinearLayout.LayoutParams(-1,-2));addSpace(line,4);}
         line.addView(body, new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(mine ? dp(24) : 0, 0, mine ? 0 : dp(10), dp(10));
@@ -528,17 +781,7 @@ public final class MainActivity extends Activity {
 
     private void renderHistory() {
         chat.removeAllViews();
-        if (messages.isEmpty()) {
-            LinearLayout welcome = vertical(); welcome.setGravity(Gravity.CENTER);
-            welcome.setPadding(dp(12), dp(24), dp(12), dp(24));
-            TextView heading = text("Tu IA. Tus archivos.", 23, TEXT, true); heading.setGravity(Gravity.CENTER);
-            TextView caption = text("Los mensajes se procesan en este dispositivo.", 14, MUTED, false);
-            caption.setGravity(Gravity.CENTER);
-            welcome.addView(heading); addSpace(welcome, 8); welcome.addView(caption);
-            chat.addView(welcome, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            for (Message message : messages) addMessageRow(message.role, message.text, false);
-        }
+        for(Message message:messages)addMessageRow(message.role,message.text,false);
         scrollBottom();
     }
 
@@ -550,25 +793,21 @@ public final class MainActivity extends Activity {
     }
 
     private void scrollBottom() {
-        // Scroll without requesting focus on a selectable TextView; the next layout has
-        // the updated streamed text height.
-        scroll.postDelayed(() -> {
-            if (!destroyed) scroll.scrollTo(0, Math.max(0, chat.getHeight() - scroll.getHeight()));
-        }, 32);
+        if(scroll!=null&&!destroyed)scroll.requestTail();
     }
 
     private void clearChat() {
-        new AlertDialog.Builder(this).setTitle("¿Empezar un nuevo chat?")
+        RoundedMenus.builder(this,palette).setTitle("¿Empezar un nuevo chat?")
                 .setMessage("Se borrará la conversación actual del modelo.")
                 .setNegativeButton("Cancelar", null).setPositiveButton("Nuevo chat", (d,w) -> {
                     messages.clear();
                     if (selected != null) prefs.edit().remove(holidayKey(selected)).apply();
                     saveHistory(); renderHistory(); updateControls();
-                    setStatus(loaded ? "Modelo listo · CPU local" : "Importá un GGUF", false);
+                    setStatus("",false);
                 }).show();
     }
-    private String historyKey(File file) { return "chat_" + file.getName(); }
-    private String holidayKey(File file) { return "holiday_" + file.getName(); }
+    private String historyKey(File file) { return (isWindow()?"window_chat_":"chat_") + file.getName(); }
+    private String holidayKey(File file) { return (isWindow()?"window_holiday_":"holiday_") + file.getName(); }
     private void saveHistory() {
         if (selected == null) return;
         JSONArray list = new JSONArray();
@@ -595,15 +834,16 @@ public final class MainActivity extends Activity {
     }
     private Spinner selector(LinearLayout box, String title, String[] values, int index) {
         addSpace(box, 12); box.addView(text(title,14,TEXT,true));
-        Spinner spin = new Spinner(this);
+        Spinner spin = new Spinner(this,Spinner.MODE_DROPDOWN);
+        RoundedMenus.dropdown(spin,palette);
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, values) {
-            private View row(int pos) {
+            private View row(int pos,boolean dropdown) {
                 TextView v=text(getItem(pos),14,palette.cardText,false);
                 v.setGravity(Gravity.CENTER_VERTICAL); v.setPadding(dp(12),dp(8),dp(10),dp(8));
-                v.setMinHeight(dp(44)); v.setBackgroundColor(CARD); return v;
+                v.setMinHeight(dp(44)); v.setBackgroundColor(dropdown?Color.TRANSPARENT:CARD); return v;
             }
-            @Override public View getView(int pos,View v,android.view.ViewGroup parent) { return row(pos); }
-            @Override public View getDropDownView(int pos,View v,android.view.ViewGroup parent) { return row(pos); }
+            @Override public View getView(int pos,View v,android.view.ViewGroup parent) { return row(pos,false); }
+            @Override public View getDropDownView(int pos,View v,android.view.ViewGroup parent) { return row(pos,true); }
         };
         spin.setBackgroundTintList(ColorStateList.valueOf(palette.title));
         spin.setAdapter(adapter); spin.setSelection(Math.max(0,index));
@@ -613,15 +853,16 @@ public final class MainActivity extends Activity {
     private Spinner paletteSelector(LinearLayout box) {
         addSpace(box,8);
         box.addView(text("Colores de Minimo Keyboard",16,palette.title,true));
-        Spinner spin=new Spinner(this);
+        Spinner spin=new Spinner(this,Spinner.MODE_DROPDOWN);
+        RoundedMenus.dropdown(spin,palette);
         spin.setBackgroundTintList(ColorStateList.valueOf(palette.title));
         BaseAdapter adapter=new BaseAdapter() {
             @Override public int getCount(){return UiPalette.ALL.length;}
             @Override public UiPalette getItem(int pos){return UiPalette.ALL[pos];}
             @Override public long getItemId(int pos){return pos;}
-            private View makeRow(int pos) {
+            private View makeRow(int pos,boolean dropdown) {
                 UiPalette p=getItem(pos);
-                LinearLayout row=horizontal(); row.setBackgroundColor(CARD);
+                LinearLayout row=horizontal(); row.setBackgroundColor(dropdown?Color.TRANSPARENT:CARD);
                 row.setPadding(dp(10),dp(7),dp(9),dp(7));
                 View sample=new View(MainActivity.this);
                 sample.setBackground(shape(p.swatch,8,UiPalette.legible(p.enter,p.swatch)));
@@ -633,8 +874,8 @@ public final class MainActivity extends Activity {
                 row.addView(accent,new LinearLayout.LayoutParams(dp(19),dp(19)));
                 return row;
             }
-            @Override public View getView(int pos,View view,android.view.ViewGroup parent){return makeRow(pos);}
-            @Override public View getDropDownView(int pos,View view,android.view.ViewGroup parent){return makeRow(pos);}
+            @Override public View getView(int pos,View view,android.view.ViewGroup parent){return makeRow(pos,false);}
+            @Override public View getDropDownView(int pos,View view,android.view.ViewGroup parent){return makeRow(pos,true);}
         };
         spin.setAdapter(adapter); spin.setSelection(UiPalette.index(settings.palette));
         box.addView(spin,new LinearLayout.LayoutParams(-1,dp(52)));
@@ -684,7 +925,22 @@ public final class MainActivity extends Activity {
         TextView assistantDescription = text(assistantStatus(), 13, MUTED, false);
         box.addView(assistantDescription); addSpace(box, 8);
         box.addView(button("Configurar asistente predeterminado", false, this::showAssistantSettings));
-        addSpace(box, 14);
+        addSpace(box,14);
+        box.addView(text("Launcher de Android",16,palette.title,true));
+        box.addView(text(isDefaultHome()?"Local GGUF es tu aplicación de inicio.":"Podés elegir Local GGUF como pantalla de inicio predeterminada.",13,MUTED,false));
+        box.addView(button("Configurar launcher predeterminado",false,this::chooseDefaultHome));
+        addSpace(box,8);
+        box.addView(button("Estadísticas de aplicaciones más usadas",false,this::showUsageSettings));
+        addSpace(box,8);
+        if(!isWindow())box.addView(button("Imagen del rasgado",false,this::showTearSettings));
+        if(!isWindow())box.addView(button("Abrir ventana flotante",false,()->WindowMode.open(this,currentDraft())));
+        box.addView(text("Escribí el nombre de una app instalada y pulsá Enviar o Enter. Mantené pulsado el nombre o Enviar para solicitar una ventana flotante. Usá /chat para forzar una consulta al modelo.",12,MUTED,false));
+        addSpace(box,14);
+        box.addView(text("Memoria del modelo",16,palette.title,true));
+        box.addView(text("Se carga automáticamente al consultar. La descarga libera RAM sin borrar el archivo GGUF ni la conversación.",13,MUTED,false));
+        EditText idleField=profileField(box,"Descargar tras inactividad (minutos)",Integer.toString(settings.idleMinutes),"1–120",3,false);
+        idleField.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        box.addView(text("De 1 a 120 minutos, contados desde que termina la última respuesta. Si el teléfono está suspendido, se libera al volver a ejecutarse. También se descarga tras 10 minutos consecutivos conectado al cargador, al terminar la consulta.",12,MUTED,false));
         box.addView(note);
         Spinner contextModeChoice=selector(box,"Contexto para el modelo",ChatSettings.CONTEXT_MODES,settings.contextMode);
         box.addView(text("Inteligente: usa los datos pertinentes y conserva la conversación. Completo: envía todos los datos. Directo: solo la pregunta, sin historial ni perfil; permite diagnosticar repeticiones.",12,MUTED,false));
@@ -711,7 +967,7 @@ public final class MainActivity extends Activity {
         box.addView(text("Local GGUF v"+version()+" · llama.cpp b6000 · CPU",12,MUTED,false));
         ScrollView sv=new ScrollView(this); sv.addView(box);
         updateRam();
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Ajustes")
+        AlertDialog dialog=RoundedMenus.builder(this,palette).setTitle("Ajustes")
                 .setView(sv)
                 .setNegativeButton("Cancelar",null).setPositiveButton("Guardar",(d,w)->{
                     String previous=settings.palette;
@@ -724,12 +980,14 @@ public final class MainActivity extends Activity {
                     settings.temperature=temp.getProgress()/10f;
                     settings.userName=PromptContext.limit(userName.getText().toString(),PromptContext.MAX_NAME);
                     settings.personalContext=PromptContext.limit(personal.getText().toString(),PromptContext.MAX_PERSONAL);
+                    settings.idleMinutes=ModelResidencyPolicy.parseMinutes(idleField.getText().toString(),settings.idleMinutes);
                     settings.save(prefs);
+                    ModelRuntime.configureIdleMinutes(settings.idleMinutes);
                     if (!previous.equals(settings.palette)) applyPaletteToExistingChat();
-                    setStatus("Ajustes guardados · próximas respuestas",false);
+                    setStatus("",false);
                 }).create();
         dialog.setOnDismissListener(d->ramDetail=null);
-        dialog.show();
+        RoundedMenus.show(dialog,palette);
         if (dialog.getWindow()!=null) dialog.getWindow().setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN |
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -739,18 +997,44 @@ public final class MainActivity extends Activity {
         return value==null||value.isEmpty() ? "Error: "+e.getClass().getSimpleName() : value;
     }
 
+    @Override protected void onStart(){super.onStart();started=true;if(widgets!=null)widgets.start();}
+    @Override protected void onStop(){started=false;if(widgets!=null)widgets.stop();super.onStop();}
     @Override protected void onResume() {
         super.onResume();
+        LocalGgufApplication.refreshPower(this);
+        resumed=true;if(appComposer!=null)appComposer.resume();if(ticker!=null)ticker.resume();
+        if(!busy&&!generating&&store!=null){
+            File current=ModelSelection.resolve(store,prefs);
+            if(current!=null&&!current.equals(selected)){activate(current);if(homeMode)showHomeContent();}
+            else if(current==null&&selected!=null){selected=null;modelSelected=false;messages.clear();renderHistory();updateControls();}
+        }
         ui.removeCallbacks(ramTick);
-        if (ramText != null) ui.post(ramTick);
+        if (resourceChip != null) ui.post(ramTick);
     }
     @Override protected void onPause() {
+        if(tear!=null)tear.reset();
+        resumed=false;if(appComposer!=null)appComposer.pause();if(ticker!=null)ticker.pause();
         ui.removeCallbacks(ramTick);
         super.onPause();
         // Retain finished turns; generation remains in the worker while Activity exists.
         saveHistory();
     }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c){
+        super.onConfigurationChanged(c);if(widgets!=null)widgets.render();
+    }
+    @Override public void onBackPressed() {
+        if(tear!=null&&tear.closeIfOpen())return;
+        if(!isWindow()&&(homeMode||isDefaultHome())){
+            if(input!=null){input.setText("");hideComposerKeyboard();}
+            return;
+        }
+        super.onBackPressed();
+    }
     @Override protected void onDestroy() {
+        if(tear!=null)tear.reset();
+        if(appComposer!=null)appComposer.close();
+        if(widgets!=null)widgets.close();
+        if(ticker!=null)ticker.close();
         saveHistory();
         destroyed = true;
         ui.removeCallbacks(ramTick);

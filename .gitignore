@@ -7,15 +7,15 @@ local.properties
 *.gguf
 *.part
 test-classes/
-# Local binaries, weights and private signing material
+# Distribution binaries and private signing material
 *.apk
 *.aab
+*.p12
 *.jks
 *.keystore
-*.p12
 *.pem
 *.key
 signing-password
 keystore.properties
-native-build/
-toolchain/
+
+runtime-test-classes/
